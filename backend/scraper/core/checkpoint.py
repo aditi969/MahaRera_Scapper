@@ -51,6 +51,35 @@ class CheckpointManager:
             csv_loaded_count = 0
             xlsx_loaded_count = 0
 
+            # PostgreSQL is authoritative when a DB project map is supplied.
+            # An empty map means no projects currently exist in PostgreSQL.
+            if db_projects_map is not None:
+                index = {}
+
+                for rid, info in db_projects_map.items():
+                    r_clean = str(rid).strip().upper()
+                    if not r_clean:
+                        continue
+
+                    index[r_clean] = {
+                        "rera_id": r_clean,
+                        "project_name": info.get("project_name") or "",
+                        "last_modified": info.get("last_modified") or "",
+                        "aggregate_area": info.get("aggregate_area") or "",
+                        "land_area_applied": info.get("land_area_applied") or "",
+                        "source": "database",
+                    }
+
+                self._existing_projects_index = index
+                self._csv_ids_cache = set(index.keys())
+
+                self.logger.info(
+                    f"Loaded {len(index)} existing project references "
+                    "from PostgreSQL for smart date comparison."
+                )
+
+                return index
+
             # 1. Discover existing CSV and Excel files dynamically across configured output locations
             candidate_files = []
             if self.config.output_csv and os.path.exists(self.config.output_csv):

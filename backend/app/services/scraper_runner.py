@@ -77,6 +77,9 @@ def run_isolated_scraper(
     db = SessionLocal()
     repo = ScraperRepository(db)
     pipeline = IngestionPipeline(db)
+    from threading import Lock
+    db_save_failures = 0
+    db_save_failures_lock = Lock()
 
     # Preload existing projects from DB for smart date comparison
     existing_projects_map: Dict[str, Dict[str, Any]] = {}
@@ -167,6 +170,7 @@ def run_isolated_scraper(
             print(f"[RUNNER] Progress update error: {prog_e}")
 
     def record_scraped_callback(row_dict: Dict[str, Any]):
+        nonlocal db_save_failures
         try:
             pipeline.ingest_project(row_dict, job_id=job_id)
             db.commit()
@@ -199,7 +203,9 @@ def run_isolated_scraper(
             print(f"__PROJECT_SCRAPED__:{json.dumps(live_record)}", flush=True)
         except Exception as ing_e:
             db.rollback()
-            log_callback("WARNING", f"Database incremental upsert error: {ing_e}")
+            with db_save_failures_lock:
+                db_save_failures += 1
+            log_callback("ERROR", f"Database incremental upsert error: {ing_e}")
 
     # Configure scraper with performance bounds and organized city/search folder structure
     import re
@@ -473,7 +479,8 @@ def run_isolated_scraper(
             has_failed_pages = len(failed_pages) > 0
             has_failed_projects = (final_job.projects_failed and final_job.projects_failed > 0) or failed_projects_count > 0
 
-            if has_failed_pages or has_failed_projects:
+            has_failed_db = db_save_failures > 0
+            if has_failed_pages or has_failed_projects or has_failed_db:
                 final_job.status = "COMPLETED_WITH_ERRORS"
                 error_reasons = []
                 if has_failed_pages:
@@ -482,6 +489,10 @@ def run_isolated_scraper(
                     sample_fails = [f"{fp.get('project_url', 'Unknown')}: {fp.get('reason', '')}" for fp in failed_projects_list[:2]]
                     detail_str = f" ({', '.join(sample_fails)})" if sample_fails else ""
                     error_reasons.append(f"{failed_projects_count} project(s) failed extraction{detail_str}")
+                if has_failed_db:
+                    error_reasons.append(
+                        f"{db_save_failures} database save failure(s)"
+                    )
                 final_job.error_message = " | ".join(error_reasons)
                 log_callback("WARNING", f"⚠️ Job completed with errors: {final_job.error_message}")
             else:
@@ -490,7 +501,10 @@ def run_isolated_scraper(
                 log_callback("SUCCESS", f"✅ Scraping completed successfully for requested scope (Pages {start_page} to {end_page or 'All'}).")
 
             final_job.completed_at = datetime.now()
-            final_job.summary_json = summary_stats
+            final_job.summary_json = {
+                **summary_stats,
+                "database_save_failures": db_save_failures,
+            }
             final_job.projects_found = max(summary_stats.get("total_discovered", 0), len(df) if df is not None else 0)
             final_job.projects_extracted = max(summary_stats.get("successful_scraped", 0), len(df) if df is not None else 0)
             final_job.projects_failed = failed_projects_count or (final_job.projects_failed or 0)

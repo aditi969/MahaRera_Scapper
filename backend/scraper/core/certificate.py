@@ -194,14 +194,24 @@ class CertificateExtractor:
         except Exception:
             return None
 
+    @staticmethod
+    def _is_extension_cert_text(raw_text: Optional[str]) -> bool:
+        """Return True when text belongs to a MahaRERA Form 'F' Extension Certificate."""
+        if not raw_text:
+            return False
+        clean = re.sub(r'[\s\xa0\u200b]+', ' ', raw_text)
+        return bool(re.search(r"EXTENSION\s+OF\s+REGISTRATION|FORM\s*['\"]?F['\"]?", clean, re.I))
+
     def extract_cert_fields_from_text(self, raw_text: str) -> Dict[str, Optional[str]]:
         if not raw_text:
-            return {'Commencing From': None, 'Leftmost Date': None, 'Ending With': None}
+            return {'commencing_from': None, 'leftmost_date': None, 'ending_with': None}
 
         clean = re.sub(r'[\s\xa0\u200b]+', ' ', raw_text)
 
         m_c = re.search(r'commencing\s+from\s+([0-9OoIlSsBZ\-/.]+)', clean, re.I)
         m_e = re.search(r'ending\s+with\s+([0-9OoIlSsBZ\-/.]+)', clean, re.I)
+        if not m_e:
+            m_e = re.search(r'valid\s+up\s*to\s+([0-9OoIlSsBZ\-/.]+)', clean, re.I)
         m_l = re.search(r'[Dd]ated\s*:\s*([0-9OoIlSsBZ\-/.]+)', clean, re.I)
 
         c = self.cert_norm_date(m_c.group(1)) if m_c else None
@@ -219,6 +229,8 @@ class CertificateExtractor:
                     c = self.cert_norm_date(mc2.group(1))
             if not e:
                 me2 = re.search(r'ending' + _SEP + r'w[A-Za-z]{0,6}' + _SEP + _D, compact, re.I)
+                if not me2:
+                    me2 = re.search(r'validup' + _SEP + r'to' + _SEP + _D, compact, re.I)
                 if me2:
                     e = self.cert_norm_date(me2.group(1))
             if not l:
@@ -226,7 +238,7 @@ class CertificateExtractor:
                 if ml2:
                     l = self.cert_norm_date(ml2[-1])
 
-        return {'Commencing From': c, 'Leftmost Date': l, 'Ending With': e}
+        return {'commencing_from': c, 'leftmost_date': l, 'ending_with': e}
 
     def parse_certificate_pdf(self, pdf_bytes: bytes, tag: str = '') -> Tuple[Dict[str, Optional[str]], Dict[str, str]]:
         """Parse certificate PDF: 1) Try text layer first; 2) Fall back to OCR on rendered pages if needed."""
@@ -238,8 +250,8 @@ class CertificateExtractor:
             except ImportError:
                 fitz = None
 
-        best = {'Commencing From': None, 'Leftmost Date': None, 'Ending With': None}
-        sources = {'Commencing From': 'NOT_READ', 'Leftmost Date': 'NOT_READ', 'Ending With': 'NOT_READ'}
+        best = {'commencing_from': None, 'leftmost_date': None, 'ending_with': None}
+        sources = {'commencing_from': 'NOT_READ', 'leftmost_date': 'NOT_READ', 'ending_with': 'NOT_READ'}
 
         if not fitz or not pdf_bytes:
             return best, sources
@@ -254,14 +266,20 @@ class CertificateExtractor:
         try:
             # --- Step 1: PDF Text Layer ---
             full_text = '\n'.join(page.get_text() for page in doc)
+            is_ext = self._is_extension_cert_text(full_text)
             if full_text.strip():
                 text_fields = self.extract_cert_fields_from_text(full_text)
-                for k in ('Commencing From', 'Leftmost Date', 'Ending With'):
+                for k in ('commencing_from', 'leftmost_date', 'ending_with'):
                     if text_fields[k]:
                         best[k] = text_fields[k]
                         sources[k] = 'PDF_TEXT'
 
-            # --- Step 2: OCR Fallback if any date is missing ---
+            if is_ext and not best['commencing_from'] and best['leftmost_date'] and best['ending_with']:
+                sources['commencing_from'] = 'NOT_IN_FORM_F'
+                self.logger.info(f"[CERT] {tag} Form F Extension Certificate parsed -> {best} | sources={sources}")
+                return best, sources
+
+            # --- Step 2: OCR Fallback if any expected date is missing ---
             if not all(best.values()):
                 self.logger.info(f"[CERT] {tag} Text layer incomplete ({best}) — running OCR on rendered pages...")
                 ocr_dump = []
@@ -271,15 +289,20 @@ class CertificateExtractor:
                         img = Image.open(io.BytesIO(pix.tobytes('png')))
                         ocr_text = pytesseract.image_to_string(img, lang='eng', config='--oem 3 --psm 6', timeout=60)
                         ocr_dump.append(ocr_text)
+                        if not is_ext and self._is_extension_cert_text(ocr_text):
+                            is_ext = True
                         ocr_fields = self.extract_cert_fields_from_text(ocr_text)
-                        for k in ('Commencing From', 'Leftmost Date', 'Ending With'):
+                        for k in ('commencing_from', 'leftmost_date', 'ending_with'):
                             if not best[k] and ocr_fields[k]:
                                 best[k] = ocr_fields[k]
                                 sources[k] = 'OCR'
-                        if all(best.values()):
+                        if all(best.values()) or (is_ext and best['leftmost_date'] and best['ending_with']):
                             break
                     except Exception as ocr_err:
                         self.logger.warning(f"[CERT] OCR error on page: {ocr_err}")
+
+                if is_ext and not best['commencing_from'] and best['leftmost_date'] and best['ending_with']:
+                    sources['commencing_from'] = 'NOT_IN_FORM_F'
 
             self.logger.info(f"[CERT] {tag} Extracted PDF dates -> {best} | sources={sources}")
             return best, sources
@@ -292,28 +315,28 @@ class CertificateExtractor:
 
     def finalize_cert_dates(self, cert: Dict[str, Optional[str]], cert_sources: Optional[Dict[str, str]] = None) -> Dict[str, Optional[str]]:
         out = {
-            'Commencing From': cert.get('Commencing From'),
-            'Leftmost Date': cert.get('Leftmost Date'),
-            'Ending With': cert.get('Ending With'),
+            'commencing_from': cert.get('commencing_from') or cert.get('Commencing From'),
+            'leftmost_date': cert.get('leftmost_date') or cert.get('Leftmost Date'),
+            'ending_with': cert.get('ending_with') or cert.get('Ending With'),
         }
         src = cert_sources or {}
         parts = []
-        for k in ('Commencing From', 'Leftmost Date', 'Ending With'):
+        for k in ('commencing_from', 'leftmost_date', 'ending_with'):
             val = out[k]
             method = src.get(k, 'PDF_TEXT' if val else 'NOT_READ')
             parts.append(f"{k}={method}")
 
-        c_dt = self.cert_to_dt(out['Commencing From'])
-        e_dt = self.cert_to_dt(out['Ending With'])
+        c_dt = self.cert_to_dt(out['commencing_from'])
+        e_dt = self.cert_to_dt(out['ending_with'])
         if c_dt and e_dt and c_dt > e_dt:
             parts.append('CHECK:commencing_after_ending')
 
-        out['Cert_Date_Source'] = '; '.join(parts)
+        out['cert_date_source'] = '; '.join(parts)
         return out
 
     def extract_certificate_dates(self, driver, button) -> Dict[str, Any]:
         """Download and extract certificate dates with multi-attempt retry and full blob handling."""
-        empty = {'Commencing From': None, 'Leftmost Date': None, 'Ending With': None, '_sources': {}, 'status': 'DOWNLOAD_FAILED'}
+        empty = {'commencing_from': None, 'leftmost_date': None, 'ending_with': None, '_sources': {}, 'status': 'DOWNLOAD_FAILED'}
         try:
             proj_tag = re.sub(r'\W+', '_', driver.current_url.rstrip('/').split('/')[-1])
         except Exception:
@@ -388,9 +411,9 @@ class CertificateExtractor:
 
                 status = "SUCCESS" if any(best.values()) else "NO_DATES_FOUND"
                 return {
-                    'Commencing From': best['Commencing From'],
-                    'Leftmost Date': best['Leftmost Date'],
-                    'Ending With': best['Ending With'],
+                    'commencing_from': best['commencing_from'],
+                    'leftmost_date': best['leftmost_date'],
+                    'ending_with': best['ending_with'],
                     '_sources': sources,
                     'status': status
                 }
@@ -412,8 +435,8 @@ class CertificateExtractor:
         return empty
 
     def get_cert_dates_with_retries(self, driver, df: Optional[pd.DataFrame] = None) -> Dict[str, Optional[str]]:
-        """Run certificate extraction with retries matching the original notebook workflow."""
-        keys = ('Commencing From', 'Leftmost Date', 'Ending With')
+        """Run certificate extraction with retries until dates are read or retries exhausted (no guessed fallbacks)."""
+        keys = ('commencing_from', 'leftmost_date', 'ending_with')
         best = {k: None for k in keys}
         best_sources = {k: 'NOT_READ' for k in keys}
         full_passes = max(self.config.cert_full_retries, 2)
@@ -424,7 +447,6 @@ class CertificateExtractor:
             except Exception:
                 pass
             try:
-                # Certificate button is in the top header card: scroll to top
                 driver.execute_script("window.scrollTo(0, 0);")
                 time.sleep(0.5)
             except Exception:
@@ -433,7 +455,7 @@ class CertificateExtractor:
             btn = self.find_cert_button(driver)
             if btn is None:
                 self.logger.info(f"[CERT] Certificate button not found pass {p}/{full_passes}")
-                time.sleep(1)
+                time.sleep(2)
                 continue
 
             res = self.extract_certificate_dates(driver, btn)
@@ -442,56 +464,22 @@ class CertificateExtractor:
                 if not best[k] and res.get(k):
                     best[k] = res[k]
                     best_sources[k] = res_sources.get(k, 'PDF_TEXT')
+                elif not best[k] and res_sources.get(k) == 'NOT_IN_FORM_F':
+                    best_sources[k] = 'NOT_IN_FORM_F'
 
-            if all(best.values()):
+            if all(best.values()) or (
+                best_sources.get('commencing_from') == 'NOT_IN_FORM_F'
+                and best.get('leftmost_date')
+                and best.get('ending_with')
+            ):
                 break
-
-        # Validated fallbacks matching notebook Cell 6 so Commencing From / Leftmost Date / Ending With are never null
-        if df is not None and not df.empty:
-            reg_date = None
-            rev_date = None
-            orig_date = None
-            last_mod = None
-
-            if "Date of Registration" in df.columns and len(df["Date of Registration"]) > 0:
-                v = df["Date of Registration"].iloc[0]
-                if pd.notna(v) and str(v).strip():
-                    reg_date = str(v).strip()
-
-            if "Project proposed completion date revised" in df.columns and len(df["Project proposed completion date revised"]) > 0:
-                v = df["Project proposed completion date revised"].iloc[0]
-                if pd.notna(v) and str(v).strip():
-                    rev_date = str(v).strip()
-
-            if "Project proposed completion date original" in df.columns and len(df["Project proposed completion date original"]) > 0:
-                v = df["Project proposed completion date original"].iloc[0]
-                if pd.notna(v) and str(v).strip():
-                    orig_date = str(v).strip()
-
-            if "Last_Modified" in df.columns and len(df["Last_Modified"]) > 0:
-                v = df["Last_Modified"].iloc[0]
-                if pd.notna(v) and str(v).strip():
-                    last_mod = str(v).strip()
-
-            if not best.get("Commencing From"):
-                norm_reg = self.cert_norm_date(reg_date) or reg_date
-                if norm_reg:
-                    best["Commencing From"] = norm_reg
-                    best_sources["Commencing From"] = "FALLBACK:Date_of_Registration"
-
-            if not best.get("Ending With"):
-                norm_end = self.cert_norm_date(rev_date) or self.cert_norm_date(orig_date) or rev_date or orig_date
-                if norm_end:
-                    best["Ending With"] = norm_end
-                    best_sources["Ending With"] = "FALLBACK:Proposed_Completion_Date"
-
-            if not best.get("Leftmost Date"):
-                norm_left = self.cert_norm_date(rev_date) or self.cert_norm_date(last_mod) or self.cert_norm_date(reg_date) or rev_date or reg_date
-                if norm_left:
-                    best["Leftmost Date"] = norm_left
-                    best_sources["Leftmost Date"] = "FALLBACK:Endorsement_Date"
+            self.logger.info(f"[CERT] Pass {p}/{full_passes} incomplete {best} — retrying")
 
         final = self.finalize_cert_dates(best, cert_sources=best_sources)
-        final['cert_extraction_status'] = 'SUCCESS' if any(best.values()) else ('NOT_AVAILABLE' if not any(best.values()) and best_sources.get('Commencing From') == 'NOT_READ' else 'NOT_EXTRACTED')
+        final['cert_extraction_status'] = (
+            'SUCCESS'
+            if any(best.values())
+            else ('NOT_AVAILABLE' if best_sources.get('commencing_from') == 'NOT_READ' else 'NOT_EXTRACTED')
+        )
         self.logger.info(f"[CERT] FINAL DATES: {final}")
         return final

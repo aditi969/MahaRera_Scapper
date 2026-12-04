@@ -76,6 +76,7 @@ class ScraperWorker:
         project_url = task_info["project_url"]
         organization = task_info["organization"]
         last_modified = task_info["last_modified"]
+        project_district = task_info.get("project_district")     
         is_update = task_info.get("is_update", False)
         target_rera_id = task_info.get("rera_id")
         target_name = task_info.get("project_name")
@@ -125,8 +126,9 @@ class ScraperWorker:
                     raise Exception("Captcha solve failed after retries")
 
                 df = self.project_extractor.extract_project_data(driver, organization=organization)
-                df["Organization"] = organization
-                df["Last_Modified"] = last_modified
+                df["organization"] = organization
+                df["last_modified"] = last_modified
+                df["project_district"] = project_district
                 df["source_url"] = project_url
 
                 cert_dates = self.cert_extractor.get_cert_dates_with_retries(driver, df=df)
@@ -134,12 +136,16 @@ class ScraperWorker:
                     df[_k] = _v
 
                 rera_id = None
-                if "Registration Number" in df.columns and len(df["Registration Number"]) > 0:
-                    rera_id = df["Registration Number"].iloc[0]
+                for id_col in ("registration_number", "rera_id", "Registration Number", "Rera ID"):
+                    if id_col in df.columns and len(df[id_col]) > 0:
+                        rera_id = df[id_col].iloc[0]
+                        if rera_id:
+                            break
 
                 if not rera_id and target_rera_id:
                     rera_id = target_rera_id
-                    df["Registration Number"] = target_rera_id
+                    df["registration_number"] = target_rera_id
+                    df["rera_id"] = target_rera_id
 
                 with self.checkpoint_manager.csv_lock:
                     saved_df = self.csv_writer.save_scraped_project_row(
@@ -147,10 +153,15 @@ class ScraperWorker:
                     )
 
                 if rera_id:
+                    proj_name_val = (
+                        df["project_name"].iloc[0]
+                        if "project_name" in df.columns
+                        else (df["Project Name"].iloc[0] if "Project Name" in df.columns else (target_name or ""))
+                    )
                     self.checkpoint_manager.update_existing_project(
                         rera_id,
                         last_modified=last_modified,
-                        project_name=df["Project Name"].iloc[0] if "Project Name" in df.columns else (target_name or ""),
+                        project_name=proj_name_val,
                     )
 
                 self.checkpoint_manager.record_scrape_success(rera_id, is_update=is_update)
@@ -312,6 +323,12 @@ class ScraperWorker:
                     except Exception:
                         m_date = re.search(r'Last\s*Modified\s*[:\n\r\s]+([0-9]{2,4}[-/][0-9]{1,2}[-/][0-9]{2,4})', card_text, re.IGNORECASE)
                         last_modified = m_date.group(1).strip() if m_date else None
+                    try:
+                        project_district = section.find_element(
+                            By.XPATH, ".//div[@class='greyColor' and normalize-space()='District']/following-sibling::p"
+                        ).text.strip()
+                    except Exception:
+                        project_district = None
 
                     # 5. Extract View Details Link
                     view_details_link = section.find_element(By.LINK_TEXT, "View Details")
@@ -428,6 +445,7 @@ class ScraperWorker:
                         "project_url": href_value,
                         "organization": organization,
                         "last_modified": last_modified,
+                        "project_district": project_district,                        
                         "rera_id": card_rera_id,
                         "project_name": card_project_name,
                         "is_update": is_update,

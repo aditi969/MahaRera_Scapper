@@ -103,7 +103,7 @@ def validate_project_record(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[s
     errors: List[str] = []
 
     # 1. RERA ID validation
-    raw_rera_id = raw.get("Registration Number") or raw.get("Rera ID") or raw.get("rera_id")
+    raw_rera_id = raw.get("rera_id") or raw.get("registration_number") or raw.get("Registration Number") or raw.get("Rera ID")
     if not raw_rera_id:
         errors.append("Missing RERA Registration Number")
         rera_id = "UNKNOWN"
@@ -116,24 +116,26 @@ def validate_project_record(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[s
     cleaned["registration_number"] = rera_id
 
     # 2. Text fields
-    cleaned["project_name"] = str(raw.get("Project Name") or raw.get("project_name") or "").strip() or None
-    cleaned["project_location"] = str(raw.get("Project Location") or raw.get("project_location") or "").strip() or None
-    cleaned["project_type"] = str(raw.get("Project Type") or raw.get("project_type") or "").strip() or None
-    cleaned["project_status"] = str(raw.get("ProjectStatus") or raw.get("project_status") or "").strip() or None
+    cleaned["project_name"] = str(raw.get("project_name") or raw.get("Project Name") or "").strip() or None
+    cleaned["project_location"] = str(raw.get("project_location") or raw.get("Project Location") or raw.get("project_state") or "").strip() or None
+    cleaned["project_type"] = str(raw.get("project_type") or raw.get("Project Type") or "").strip() or None
+    cleaned["project_status"] = str(raw.get("project_status") or raw.get("ProjectStatus") or "").strip() or None
 
     # 3. Location fields
-    raw_district = raw.get("District") or raw.get("district")
+    raw_district = raw.get("district") or raw.get("District") or raw.get("project_district")
     cleaned["district"] = normalize_district(raw_district)
-    cleaned["taluka"] = str(raw.get("Taluka") or raw.get("taluka") or "").strip() or None
-    cleaned["village"] = str(raw.get("Village") or raw.get("village") or "").strip() or None
-    cleaned["state_ut"] = str(raw.get("State_UT") or raw.get("state_ut") or "Maharashtra").strip() or None
-    cleaned["locality"] = str(raw.get("Locality") or raw.get("locality") or "").strip() or None
-    cleaned["pin_code"] = str(raw.get("Pin_Code") or raw.get("pin_code") or "").strip() or None
+    cleaned["taluka"] = str(raw.get("taluka") or raw.get("Taluka") or "").strip() or None
+    cleaned["village"] = str(raw.get("village") or raw.get("Village") or "").strip() or None
+    cleaned["address"] = str(raw.get("address") or raw.get("Address") or "").strip() or None
+    cleaned["street_name"] = str(raw.get("street_name") or raw.get("Street Name") or "").strip() or None
+    cleaned["state_ut"] = str(raw.get("state_ut") or raw.get("State_UT") or "Maharashtra").strip() or None
+    cleaned["locality"] = str(raw.get("locality") or raw.get("Locality") or "").strip() or None
+    cleaned["pin_code"] = str(raw.get("pin_code") or raw.get("Pin_Code") or "").strip() or None
     cleaned["survey_no"] = str(raw.get("survey_no") or "").strip() or None
 
     # 4. Geospatial validation (Maharashtra coordinates: Lat ~15.5 to 22.5, Lon ~72.5 to 81.0)
-    lat = parse_float(raw.get("Latitude") or raw.get("latitude"))
-    lon = parse_float(raw.get("Longitude") or raw.get("longitude"))
+    lat = parse_float(raw.get("latitude") or raw.get("Latitude"))
+    lon = parse_float(raw.get("longitude") or raw.get("Longitude"))
 
     if lat is not None and lon is not None:
         # Validate coordinates lie roughly within Maharashtra or neighboring region
@@ -149,39 +151,43 @@ def validate_project_record(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[s
         cleaned["longitude"] = None
 
     # 5. Area details
-    cleaned["total_land_area"] = str(raw.get("Total Land Area") or raw.get("total_land_area") or "").strip() or None
-    cleaned["aggregate_area"] = str(raw.get("Aggregate area") or raw.get("aggregate_area") or "").strip() or None
-    cleaned["land_area_applied"] = str(raw.get("Land Area for Project Applied for this Registration") or raw.get("land_area_applied") or "").strip() or None
-    cleaned["permissible_builtup_area"] = str(raw.get("Permissible Builtup Area") or raw.get("permissible_builtup_area") or "").strip() or None
-    cleaned["sanctioned_builtup_area"] = str(raw.get("Sanctioned Builtup Area") or raw.get("sanctioned_builtup_area") or "").strip() or None
+    cleaned["total_land_area"] = str(raw.get("total_land_area") or raw.get("Total Land Area") or "").strip() or None
+    cleaned["aggregate_area"] = str(raw.get("aggregate_area") or raw.get("Aggregate area") or "").strip() or None
+    cleaned["land_area_applied"] = str(raw.get("land_area_applied") or raw.get("Land Area for Project Applied for this Registration") or "").strip() or None
+    cleaned["permissible_builtup_area"] = str(raw.get("permissible_builtup_area") or raw.get("Permissible Builtup Area") or "").strip() or None
+    cleaned["sanctioned_builtup_area"] = str(raw.get("sanctioned_builtup_area") or raw.get("Sanctioned Builtup Area") or "").strip() or None
 
     # 6. Dates
-    cleaned["date_of_registration"] = parse_date(raw.get("Date of Registration") or raw.get("date_of_registration"))
-    cleaned["project_completion_date_original"] = parse_date(raw.get("Project proposed completion date original") or raw.get("project_completion_date_original"))
-    cleaned["project_completion_date_revised"] = parse_date(raw.get("Project proposed completion date revised") or raw.get("project_completion_date_revised"))
+    cleaned["date_of_registration"] = parse_date(raw.get("date_of_registration") or raw.get("Date of Registration"))
+    cleaned["project_completion_date_original"] = parse_date(raw.get("project_completion_date_original") or raw.get("Project proposed completion date original"))
+    cleaned["project_completion_date_revised"] = parse_date(raw.get("project_completion_date_revised") or raw.get("Project proposed completion date revised"))
 
     # 7. Boundaries
-    cleaned["boundaries_east"] = str(raw.get("Boundaries_East") or raw.get("boundaries_east") or "").strip() or None
-    cleaned["boundaries_west"] = str(raw.get("Boundaries_West") or raw.get("boundaries_west") or "").strip() or None
-    cleaned["boundaries_south"] = str(raw.get("Boundaries_South") or raw.get("boundaries_south") or "").strip() or None
-    cleaned["boundaries_north"] = str(raw.get("Boundaries_North") or raw.get("boundaries_north") or "").strip() or None
+    cleaned["boundaries_east"] = str(raw.get("boundaries_east") or raw.get("Boundaries_East") or "").strip() or None
+    cleaned["boundaries_west"] = str(raw.get("boundaries_west") or raw.get("Boundaries_West") or "").strip() or None
+    cleaned["boundaries_south"] = str(raw.get("boundaries_south") or raw.get("Boundaries_South") or "").strip() or None
+    cleaned["boundaries_north"] = str(raw.get("boundaries_north") or raw.get("Boundaries_North") or "").strip() or None
 
     # 8. Promoter & legal
-    cleaned["promoter_details"] = str(raw.get("Promoter_Details") or raw.get("promoter_details") or "").strip() or None
-    cleaned["has_investors"] = str(raw.get("Are there any Investor other than the Promoter in the Project") or raw.get("has_investors") or "").strip() or None
+    raw_promoter = raw.get("promoter_details") or raw.get("Promoter_Details")
+    if isinstance(raw_promoter, dict):
+        cleaned["promoter_details"] = json.dumps(raw_promoter, ensure_ascii=False) if raw_promoter else None
+    else:
+        cleaned["promoter_details"] = str(raw_promoter or "").strip() or None
+    cleaned["has_investors"] = str(raw.get("has_investors") or raw.get("Are there any Investor other than the Promoter in the Project") or "").strip() or None
     cleaned["past_experience_info"] = str(raw.get("past_experience_info") or "").strip() or None
-    cleaned["litigations"] = str(raw.get("Litigations related to the project ?") or raw.get("litigations") or "").strip() or None
+    cleaned["litigations"] = str(raw.get("litigations") or raw.get("Litigations related to the project ?") or "").strip() or None
 
     # 9. Bank details
-    cleaned["bank_name"] = str(raw.get("Bank Name") or raw.get("bank_name") or "").strip() or None
-    cleaned["ifsc_code"] = str(raw.get("IFSC Code") or raw.get("ifsc_code") or "").strip() or None
-    cleaned["bank_address"] = str(raw.get("Bank Address") or raw.get("bank_address") or "").strip() or None
+    cleaned["bank_name"] = str(raw.get("bank_name") or raw.get("Bank Name") or "").strip() or None
+    cleaned["ifsc_code"] = str(raw.get("ifsc_code") or raw.get("IFSC Code") or "").strip() or None
+    cleaned["bank_address"] = str(raw.get("bank_address") or raw.get("Bank Address") or "").strip() or None
 
     # 10. Standardized JSONB structures (Normalized for PostgreSQL storage)
     raw_bhk = raw.get("bhk_details")
     raw_bld = raw.get("building_details")
-    raw_apt = raw.get("Summary_of_Apartments/Units") or raw.get("summary_of_apartments")
-    raw_pkg = raw.get("All_Parking_Details") or raw.get("all_parking_details")
+    raw_apt = raw.get("summary_of_apartments") or raw.get("Summary_of_Apartments/Units")
+    raw_pkg = raw.get("all_parking_details") or raw.get("All_Parking_Details")
 
     transformed = transform_raw_to_standard_jsonb(
         bhk_raw=raw_bhk,
@@ -206,12 +212,12 @@ def validate_project_record(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[s
     cleaned["units_json"] = transformed["units_json"]
 
     # 11. Scraper / Certificate metadata
-    cleaned["organization"] = str(raw.get("Organization") or raw.get("organization") or "").strip() or None
-    cleaned["last_modified"] = str(raw.get("Last_Modified") or raw.get("last_modified") or "").strip() or None
-    cleaned["commencing_from"] = str(raw.get("Commencing From") or raw.get("commencing_from") or "").strip() or None
-    cleaned["leftmost_date"] = str(raw.get("Leftmost Date") or raw.get("leftmost_date") or "").strip() or None
-    cleaned["ending_with"] = str(raw.get("Ending With") or raw.get("ending_with") or "").strip() or None
-    cleaned["cert_date_source"] = str(raw.get("Cert_Date_Source") or raw.get("cert_date_source") or "").strip() or None
+    cleaned["organization"] = str(raw.get("organization") or raw.get("Organization") or "").strip() or None
+    cleaned["last_modified"] = str(raw.get("last_modified") or raw.get("Last_Modified") or "").strip() or None
+    cleaned["commencing_from"] = str(raw.get("commencing_from") or raw.get("Commencing From") or "").strip() or None
+    cleaned["leftmost_date"] = str(raw.get("leftmost_date") or raw.get("Leftmost Date") or "").strip() or None
+    cleaned["ending_with"] = str(raw.get("ending_with") or raw.get("Ending With") or "").strip() or None
+    cleaned["cert_date_source"] = str(raw.get("cert_date_source") or raw.get("Cert_Date_Source") or "").strip() or None
     cleaned["source_url"] = str(raw.get("source_url") or "").strip() or None
 
     # Determine certificate extraction status

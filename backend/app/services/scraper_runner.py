@@ -130,8 +130,7 @@ def run_isolated_scraper(
             if job_rec:
                 if event_type == "page_started":
                     job_rec.current_page = event.get("page", job_rec.current_page)
-                elif event_type == "project_extracted":
-                    job_rec.projects_extracted = (job_rec.projects_extracted or 0) + 1
+                
                 elif event_type == "project_failed":
                     job_rec.projects_failed = (job_rec.projects_failed or 0) + 1
 
@@ -147,7 +146,7 @@ def run_isolated_scraper(
                     if disc > 0:
                         job_rec.projects_found = max(disc, job_rec.projects_found or 0)
                     # projects_extracted in DB represents projects successfully scraped / processed in this job
-                    job_rec.projects_extracted = max(suc, saved, rec_len, job_rec.projects_extracted or 0)
+                    job_rec.projects_extracted = max(suc, saved)
                     if live_stats.get("failed_projects", 0) > 0:
                         job_rec.projects_failed = live_stats["failed_projects"]
 
@@ -172,11 +171,11 @@ def run_isolated_scraper(
             db.commit()
 
             # Stream live scraped project details to frontend in real time
-            clean_rera_id = str(row_dict.get("Registration Number") or row_dict.get("Rera ID") or row_dict.get("rera_id") or "").strip()
-            p_name = str(row_dict.get("Project Name") or row_dict.get("project_name") or "").strip()
-            p_status = str(row_dict.get("ProjectStatus") or row_dict.get("Project Status") or "Active").strip()
-            p_district = str(row_dict.get("District") or district_name or "").strip()
-            p_comp = str(row_dict.get("Project proposed completion date revised") or row_dict.get("Project proposed completion date original") or "").strip()
+            clean_rera_id = str(row_dict.get("rera_id") or row_dict.get("registration_number") or row_dict.get("Registration Number") or row_dict.get("Rera ID") or "").strip()
+            p_name = str(row_dict.get("project_name") or row_dict.get("Project Name") or "").strip()
+            p_status = str(row_dict.get("project_status") or row_dict.get("ProjectStatus") or row_dict.get("Project Status") or "Active").strip()
+            p_district = str(row_dict.get("district") or row_dict.get("District") or district_name or "").strip()
+            p_comp = str(row_dict.get("project_completion_date_revised") or row_dict.get("project_completion_date_original") or row_dict.get("Project proposed completion date revised") or row_dict.get("Project proposed completion date original") or "").strip()
 
             total_bldgs = 0
             bld_info = row_dict.get("building_details")
@@ -190,7 +189,7 @@ def run_isolated_scraper(
                 "project_status": p_status,
                 "district": p_district,
                 "completion_date": p_comp,
-                "promoter_details": str(row_dict.get("Promoter_Details") or "")[:120],
+                "promoter_details": str(row_dict.get("promoter_details") or row_dict.get("Promoter_Details") or "")[:120],
                 "action": "SCRAPED_OK",
                 "decision_status": "NEW" if clean_rera_id not in existing_projects_map else "UPDATED",
                 "total_buildings": total_bldgs,
@@ -310,49 +309,51 @@ def run_isolated_scraper(
                 return str(v)
 
             return {
-                "Registration Number": p.registration_number or p.rera_id or "",
-                "Date of Registration": p.date_of_registration.strftime("%d-%m-%Y") if p.date_of_registration else "",
-                "Rera ID": p.rera_id or "",
-                "Project Location": p.project_location or "",
-                "Project Type": p.project_type or "",
-                "Project Name": p.project_name or "",
+                "registration_number": p.registration_number or p.rera_id or "",
+                "date_of_registration": p.date_of_registration.strftime("%d-%m-%Y") if p.date_of_registration else "",
+                "rera_id": p.rera_id or "",
+                "project_location": p.project_location or "",
+                "project_type": p.project_type or "",
+                "project_name": p.project_name or "",
                 "survey_no": p.survey_no or "",
-                "Permissible Builtup Area": p.permissible_builtup_area or "",
-                "Sanctioned Builtup Area": p.sanctioned_builtup_area or "",
-                "Total Land Area": p.total_land_area or "",
-                "Aggregate area": getattr(p, "aggregate_area", "") or "",
-                "Land Area for Project Applied for this Registration": getattr(p, "land_area_applied", "") or "",
-                "Project proposed completion date original": p.project_completion_date_original.strftime("%d-%m-%Y") if p.project_completion_date_original else "",
-                "Project proposed completion date revised": p.project_completion_date_revised.strftime("%d-%m-%Y") if p.project_completion_date_revised else "",
-                "Longitude": p.longitude if p.longitude is not None else "",
-                "Latitude": p.latitude if p.latitude is not None else "",
-                "Are there any Investor other than the Promoter in the Project": p.has_investors or "",
-                "State_UT": p.state_ut or "Maharashtra",
-                "District": p.district or "",
-                "Taluka": p.taluka or "",
-                "Village": p.village or "",
-                "Pin_Code": p.pin_code or "",
-                "Boundaries_East": p.boundaries_east or "",
-                "Boundaries_West": p.boundaries_west or "",
-                "Boundaries_South": p.boundaries_south or "",
-                "Boundaries_North": p.boundaries_north or "",
-                "Promoter_Details": p.promoter_details or "",
+                "permissible_builtup_area": p.permissible_builtup_area or "",
+                "sanctioned_builtup_area": p.sanctioned_builtup_area or "",
+                "total_land_area": p.total_land_area or "",
+                "aggregate_area": getattr(p, "aggregate_area", "") or "",
+                "land_area_applied": getattr(p, "land_area_applied", "") or "",
+                "project_completion_date_original": p.project_completion_date_original.strftime("%d-%m-%Y") if p.project_completion_date_original else "",
+                "project_completion_date_revised": p.project_completion_date_revised.strftime("%d-%m-%Y") if p.project_completion_date_revised else "",
+                "longitude": p.longitude if p.longitude is not None else "",
+                "latitude": p.latitude if p.latitude is not None else "",
+                "has_investors": p.has_investors or "",
+                "state_ut": p.state_ut or "Maharashtra",
+                "district": p.district or "",
+                "taluka": p.taluka or "",
+                "village": p.village or "",
+                "address": getattr(p, "address", "") or "",
+                "street_name": getattr(p, "street_name", "") or "",
+                "pin_code": p.pin_code or "",
+                "boundaries_east": p.boundaries_east or "",
+                "boundaries_west": p.boundaries_west or "",
+                "boundaries_south": p.boundaries_south or "",
+                "boundaries_north": p.boundaries_north or "",
+                "promoter_details": p.promoter_details or "",
                 "bhk_details": fmt_json(p.bhk_details),
                 "building_details": fmt_json(p.building_details),
-                "Summary_of_Apartments/Units": fmt_json(p.summary_of_apartments),
+                "summary_of_apartments": fmt_json(p.summary_of_apartments),
                 "past_experience_info": p.past_experience_info or "",
-                "Litigations related to the project ?": p.litigations or "",
-                "All_Parking_Details": fmt_json(p.all_parking_details),
-                "Bank Name": p.bank_name or "",
-                "IFSC Code": p.ifsc_code or "",
-                "Bank Address": p.bank_address or "",
-                "ProjectStatus": p.project_status or "",
-                "Locality": p.locality or "",
-                "Organization": p.organization or "",
-                "Last_Modified": p.last_modified or "",
-                "Commencing From": p.commencing_from or "",
-                "Leftmost Date": p.leftmost_date or "",
-                "Ending With": p.ending_with or "",
+                "litigations": p.litigations or "",
+                "all_parking_details": fmt_json(p.all_parking_details),
+                "bank_name": p.bank_name or "",
+                "ifsc_code": p.ifsc_code or "",
+                "bank_address": p.bank_address or "",
+                "project_status": p.project_status or "",
+                "locality": p.locality or "",
+                "organization": p.organization or "",
+                "last_modified": p.last_modified or "",
+                "commencing_from": p.commencing_from or "",
+                "leftmost_date": p.leftmost_date or "",
+                "ending_with": p.ending_with or "",
             }
 
         # If scraped df is empty or projects were skipped by smart date check,
@@ -402,7 +403,7 @@ def run_isolated_scraper(
 
         # Ensure district separation: split records strictly by District
         if df is not None and not df.empty:
-            dist_col = "District" if "District" in df.columns else ("district" if "district" in df.columns else None)
+            dist_col = "district" if "district" in df.columns else ("District" if "District" in df.columns else None)
             if dist_col and folder_name:
                 target_dist_clean = folder_name.replace("_", " ").strip().lower()
                 df_dist_norm = df[dist_col].fillna("Unknown").str.strip()

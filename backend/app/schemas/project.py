@@ -42,6 +42,8 @@ class ProjectResponse(BaseModel):
     district: Optional[str] = None
     taluka: Optional[str] = None
     village: Optional[str] = None
+    address: Optional[str] = None
+    street_name: Optional[str] = None
     state_ut: Optional[str] = None
     locality: Optional[str] = None
     pin_code: Optional[str] = None
@@ -49,6 +51,8 @@ class ProjectResponse(BaseModel):
     latitude: Optional[float] = None
     survey_no: Optional[str] = None
     total_land_area: Optional[str] = None
+    aggregate_area: Optional[str] = None
+    land_area_applied: Optional[str] = None
     permissible_builtup_area: Optional[str] = None
     sanctioned_builtup_area: Optional[str] = None
     project_completion_date_original: Optional[date] = None

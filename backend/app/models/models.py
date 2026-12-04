@@ -46,6 +46,8 @@ class Project(Base):
     district: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
     taluka: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     village: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    address: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    street_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     state_ut: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     locality: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     pin_code: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)

@@ -118,17 +118,17 @@ class CheckpointManager:
                         df = pd.read_csv(file_path, dtype=str, nrows=50000)
 
                     id_col = None
-                    for c in ["Registration Number", "Rera ID", "rera_id", "Registration_Number", "Rera_ID", "registration_number", "rera id", "RERA ID"]:
+                    for c in ["rera_id", "registration_number", "Registration Number", "Rera ID", "Registration_Number", "Rera_ID", "rera id", "RERA ID"]:
                         if c in df.columns:
                             id_col = c
                             break
                     if not id_col:
                         continue
 
-                    name_col = next((c for c in ["Project Name", "project_name", "Project_Name"] if c in df.columns), None)
-                    mod_col = next((c for c in ["Last_Modified", "Last Modified", "last_modified", "Last Modified Date", "last_modified_date", "last modified"] if c in df.columns), None)
-                    agg_col = next((c for c in ["Aggregate area", "aggregate_area", "Aggregate Area", "Aggregate_area", "Aggregate Land Area"] if c in df.columns), None)
-                    land_col = next((c for c in ["Land Area for Project Applied for this Registration", "land_area_applied", "Land_Area_Applied"] if c in df.columns), None)
+                    name_col = next((c for c in ["project_name", "Project Name", "Project_Name"] if c in df.columns), None)
+                    mod_col = next((c for c in ["last_modified", "Last_Modified", "Last Modified", "Last Modified Date", "last_modified_date", "last modified"] if c in df.columns), None)
+                    agg_col = next((c for c in ["aggregate_area", "Aggregate area", "Aggregate Area", "Aggregate_area", "Aggregate Land Area"] if c in df.columns), None)
+                    land_col = next((c for c in ["land_area_applied", "Land Area for Project Applied for this Registration", "Land_Area_Applied"] if c in df.columns), None)
 
                     file_records_added = 0
                     for _, row in df.iterrows():

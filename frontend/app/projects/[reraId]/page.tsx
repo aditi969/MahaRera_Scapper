@@ -205,10 +205,30 @@ export default function ProjectDetailPage() {
               </div>
             </div>
 
-            {project.project_location && (
-              <div className="mt-4 pt-3 border-t border-gray-100 text-xs">
-                <span className="text-gray-400 font-medium">Detailed Location Address</span>
-                <p className="text-gray-700 mt-0.5 leading-relaxed">{project.project_location}</p>
+            {(project.project_location || project.address || project.street_name) && (
+              <div className="mt-4 pt-3 border-t border-gray-100 text-xs space-y-2">
+                {project.project_location && (
+                  <div>
+                    <span className="text-gray-400 font-medium">Detailed Location Address</span>
+                    <p className="text-gray-700 mt-0.5 leading-relaxed">{project.project_location}</p>
+                  </div>
+                )}
+                {(project.address || project.street_name) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {project.address && (
+                      <div>
+                        <span className="text-gray-400 font-medium">Address</span>
+                        <p className="text-gray-700 mt-0.5 leading-relaxed">{project.address}</p>
+                      </div>
+                    )}
+                    {project.street_name && (
+                      <div>
+                        <span className="text-gray-400 font-medium">Street Name</span>
+                        <p className="text-gray-700 mt-0.5 leading-relaxed">{project.street_name}</p>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>

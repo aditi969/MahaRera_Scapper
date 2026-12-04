@@ -204,3 +204,87 @@ export async function fetchJobScrapedData(jobId: string): Promise<import("../typ
   return request<import("../types").JobScrapedDataResponse>(`/api/scraper/jobs/${jobId}/projects`);
 }
 
+export function parseCsvText(csvText: string): { headers: string[]; rows: string[][] } {
+  const cleaned = csvText.replace(/^\uFEFF/, "");
+  const records: string[][] = [];
+  let currentRow: string[] = [];
+  let currentField = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (cleaned[i + 1] === '"') {
+          currentField += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        currentField += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      currentRow.push(currentField);
+      currentField = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && cleaned[i + 1] === "\n") {
+        i++;
+      }
+      currentRow.push(currentField);
+      if (currentRow.some((cell) => cell !== "")) {
+        records.push(currentRow);
+      }
+      currentRow = [];
+      currentField = "";
+    } else {
+      currentField += ch;
+    }
+  }
+
+  if (currentField !== "" || currentRow.length > 0) {
+    currentRow.push(currentField);
+    if (currentRow.some((cell) => cell !== "")) {
+      records.push(currentRow);
+    }
+  }
+
+  if (records.length === 0) {
+    return { headers: [], rows: [] };
+  }
+
+  const headers = records[0];
+  const rows = records.slice(1).map((r) => {
+    if (r.length < headers.length) {
+      return [...r, ...Array(headers.length - r.length).fill("")];
+    }
+    return r;
+  });
+
+  return { headers, rows };
+}
+
+export async function fetchJobCsvContent(jobId: string): Promise<{
+  filename: string;
+  rawText: string;
+  headers: string[];
+  rows: string[][];
+}> {
+  const url = `${getApiBase()}/api/scraper/jobs/${encodeURIComponent(jobId)}/export?format=csv`;
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    const errorText = await res.text();
+    throw new Error(`API Error ${res.status}: ${errorText || res.statusText}`);
+  }
+
+  const disposition = res.headers.get("content-disposition") || "";
+  const match = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+  const filename = match?.[1] ? decodeURIComponent(match[1]) : `MahaRERA_${jobId}.csv`;
+
+  const rawText = await res.text();
+  const { headers, rows } = parseCsvText(rawText);
+  return { filename, rawText, headers, rows };
+}
+

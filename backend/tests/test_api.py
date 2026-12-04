@@ -159,9 +159,9 @@ def test_certificate_extractor_optimization():
         "Dated: 15/05/2018\n"
     )
     fields = extractor.extract_cert_fields_from_text(sample_text)
-    assert fields["Commencing From"] == "01-06-2018"
-    assert fields["Ending With"] == "31-12-2024"
-    assert fields["Leftmost Date"] == "15-05-2018"
+    assert fields["commencing_from"] == "01-06-2018"
+    assert fields["ending_with"] == "31-12-2024"
+    assert fields["leftmost_date"] == "15-05-2018"
 
 
 def test_smart_date_comparison_logic():
@@ -260,6 +260,30 @@ def test_csv_writer_inplace_update(tmp_path):
     assert df2.iloc[0]["Project Name"] == "A. M. Residency Updated"
     assert df2.iloc[0]["Promoter Name"] == "Alfa Mana Realtors Pvt Ltd"
     assert df2.iloc[0]["District"] == "Mumbai City"  # Preserved!
+
+
+def test_csv_import_recombines_split_columns():
+    """CSV import restores long values split across numbered continuation columns."""
+    import pandas as pd
+    from import_csv import recombine_split_columns
+
+    df = pd.DataFrame([{
+        "bhk_details_part3": "C",
+        "bhk_details": "A",
+        "bhk_details_part2": "B",
+        "Promoter_Details": "Name",
+        "Promoter_Details_part2": " Inc.",
+        "Project Name": "Unchanged",
+    }])
+
+    result = recombine_split_columns(df)
+
+    assert result.loc[0, "bhk_details"] == "ABC"
+    assert result.loc[0, "Promoter_Details"] == "Name Inc."
+    assert result.loc[0, "Project Name"] == "Unchanged"
+    assert "bhk_details_part2" not in result.columns
+    assert "bhk_details_part3" not in result.columns
+    assert "Promoter_Details_part2" not in result.columns
 
 
 def test_optional_page_range_validation():

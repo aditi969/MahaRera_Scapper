@@ -200,17 +200,29 @@ class ScraperService:
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
 
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(BACKEND_DIR),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            env=env,
-        )
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(BACKEND_DIR),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                env=env,
+            )
+        except Exception as spawn_err:
+            err_db = SessionLocal()
+            try:
+                err_repo = ScraperRepository(err_db)
+                err_repo.update_job_status(job_id, "FAILED", error_message=str(spawn_err))
+                err_repo.add_log(job_id, "ERROR", f"Failed to spawn scraper process: {spawn_err}")
+                err_db.commit()
+            finally:
+                err_db.close()
+            raise
         with self._lock:
             self.active_processes[job_id] = proc
 

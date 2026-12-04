@@ -246,6 +246,8 @@ def get_job_scraped_projects(job_id: str, db: Session = Depends(get_db)):
                 "taluka": p.taluka,
                 "locality": p.locality,
                 "village": p.village,
+                "address": getattr(p, "address", None),
+                "street_name": getattr(p, "street_name", None),
                 "state_ut": p.state_ut,
                 "pin_code": p.pin_code,
                 "promoter_details": p.promoter_details,
@@ -384,8 +386,12 @@ def export_scraping_job_data(
     for d in search_dirs:
         if d.exists():
             for f in d.glob(f"*{job_id}*.{fmt}"):
+                if f.name.startswith("failed_"):
+                    continue
                 return FileResponse(str(f), filename=f.name, media_type="application/octet-stream")
             for f in d.glob(f"*.{fmt}"):
+                if f.name.startswith("failed_"):
+                    continue
                 if clean_dist.lower() in f.name.lower():
                     return FileResponse(str(f), filename=f.name, media_type="application/octet-stream")
 
@@ -405,23 +411,27 @@ def export_scraping_job_data(
     rows = []
     for p in projects:
         rows.append({
-            "RERA ID": p.rera_id,
-            "Project Name": p.project_name,
-            "Project Status": p.project_status,
-            "Project Type": p.project_type,
-            "District": p.district,
-            "Taluka": p.taluka,
-            "Locality": p.locality,
-            "Pin Code": p.pin_code,
-            "Promoter Details": p.promoter_details,
-            "Proposed Completion Date Original": str(p.project_completion_date_original or ""),
-            "Proposed Completion Date Revised": str(p.project_completion_date_revised or ""),
-            "Bank Name": p.bank_name,
-            "IFSC Code": p.ifsc_code,
-            "Bank Address": p.bank_address,
-            "Last Modified": p.last_modified,
-            "Commencing From": p.commencing_from,
-            "Ending With": p.ending_with,
+            "rera_id": p.rera_id,
+            "registration_number": p.registration_number,
+            "project_name": p.project_name,
+            "project_status": p.project_status,
+            "project_type": p.project_type,
+            "district": p.district,
+            "taluka": p.taluka,
+            "locality": p.locality,
+            "address": getattr(p, "address", None),
+            "street_name": getattr(p, "street_name", None),
+            "pin_code": p.pin_code,
+            "promoter_details": p.promoter_details,
+            "project_completion_date_original": str(p.project_completion_date_original or ""),
+            "project_completion_date_revised": str(p.project_completion_date_revised or ""),
+            "bank_name": p.bank_name,
+            "ifsc_code": p.ifsc_code,
+            "bank_address": p.bank_address,
+            "last_modified": p.last_modified,
+            "commencing_from": p.commencing_from,
+            "leftmost_date": p.leftmost_date,
+            "ending_with": p.ending_with,
         })
     df = pd.DataFrame(rows)
 

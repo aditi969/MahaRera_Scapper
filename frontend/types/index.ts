@@ -36,6 +36,8 @@ export interface ProjectDetail {
   district?: string | null;
   taluka?: string | null;
   village?: string | null;
+  address?: string | null;
+  street_name?: string | null;
   state_ut?: string | null;
   locality?: string | null;
   pin_code?: string | null;
@@ -43,6 +45,8 @@ export interface ProjectDetail {
   latitude?: number | null;
   survey_no?: string | null;
   total_land_area?: string | null;
+  aggregate_area?: string | null;
+  land_area_applied?: string | null;
   permissible_builtup_area?: string | null;
   sanctioned_builtup_area?: string | null;
   project_completion_date_original?: string | null;
@@ -278,6 +282,50 @@ export interface JobScrapedDataResponse {
   };
 }
 
+export interface CaptchaAttemptDetail {
+  id: number;
+  thread: string;
+  attempt_no?: number | null;
+  ocr_text: string;
+  is_retry: boolean;
+  is_correct?: boolean | null;
+  verdict: "Correct" | "Incorrect" | "Blocked" | "Error" | "Unresolved" | string;
+  timestamp?: string | null;
+}
+
+export interface CaptchaJobBreakdown {
+  job_id: string;
+  district_name: string;
+  start_page?: number | null;
+  end_page?: number | null;
+  job_status: string;
+  projects_extracted: number;
+  projects_failed: number;
+  started_at?: string | null;
+  completed_at?: string | null;
+  created_at?: string | null;
+  total_attempts: number;
+  total_accepted: number;
+  total_rejected: number;
+  retries_used: number;
+  total_refreshes: number;
+  total_blocked: number;
+  first_try_solves: number;
+  ocr_accuracy_percent?: number | null;
+  solve_rate_percent?: number | null;
+  avg_attempts_per_solve?: number | null;
+  is_correct: boolean;
+  verification_status:
+    | "VERIFIED_FIRST_TRY"
+    | "VERIFIED_WITH_RETRIES"
+    | "PARTIAL_BLOCKED"
+    | "FAILED"
+    | "NO_CAPTCHA_NEEDED"
+    | string;
+  verification_label: string;
+  attempts: CaptchaAttemptDetail[];
+}
+
 export interface CaptchaHealthData {
   status: "healthy" | "degraded" | "unhealthy";
   status_label: string;
@@ -310,17 +358,23 @@ export interface CaptchaHealthData {
     total_attempts: number;
     total_accepted: number;
     total_rejected: number;
+    total_retries?: number;
     total_blocked: number;
     total_refreshes: number;
+    first_try_solves?: number;
+    ocr_accuracy_percent?: number;
     solve_rate_percent: number;
     avg_attempts_per_solve: number;
     last_attempt_at?: string | null;
     last_solved_at?: string | null;
+    job_breakdown?: CaptchaJobBreakdown[];
     recent_events: Array<{
       id: number;
       job_id: string;
       level: string;
       message: string;
+      thread?: string;
+      event_kind?: string;
       timestamp?: string | null;
     }>;
   };

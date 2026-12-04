@@ -66,6 +66,19 @@ MAHARASHTRA_DISTRICT_CODE_MAP = {
     "yavatmal": "510",
 }
 
+MAHARASHTRA_DISTRICT_CODES = {
+    "497": "Nandurbar", "498": "Dhule", "499": "Jalgaon", "500": "Buldana",
+    "501": "Akola", "502": "Washim", "503": "Amravati", "504": "Wardha",
+    "505": "Nagpur", "506": "Bhandara", "507": "Gondiya", "508": "Gadchiroli",
+    "509": "Chandrapur", "510": "Yavatmal", "511": "Nanded", "512": "Hingoli",
+    "513": "Parbhani", "514": "Jalna", "515": "Aurangabad", "516": "Nashik",
+    "517": "Thane", "518": "Mumbai Suburban", "519": "Mumbai City", "520": "Raigarh",
+    "521": "Pune", "522": "Ahmednagar", "523": "Beed", "524": "Latur",
+    "525": "Osmanabad", "526": "Solapur", "527": "Satara", "528": "Ratnagiri",
+    "529": "Sindhudurg", "530": "Kolhapur", "531": "Sangli",
+    "990": "Palghar", "992": "DHARASHIV",
+}
+
 
 def resolve_district_code(name: str) -> Optional[str]:
     """Resolve district name or partial string to official MahaRERA district code."""
@@ -87,6 +100,63 @@ class NavigationManager:
         self.browser = browser
         self.is_last_page_reached: bool = False
         self.canonical_page_url_template: Optional[str] = None
+        self._resolved_district_cache = {}
+    def get_effective_district_code(self, driver=None) -> str:
+        """Resolve the MahaRERA project_district code from config.district_name."""    
+
+   
+        target_name = (self.config.district_name or "").strip()
+        configured_code = str(self.config.district_code or "").strip()
+
+        if not target_name:
+            return configured_code
+
+        if target_name.lower() in ("all", "all districts", "all / any district", "select district", "--select district--", "any", "multiple"):
+            return configured_code
+
+        cache_key = (target_name.lower(), configured_code)
+        if cache_key in self._resolved_district_cache and driver is None:
+            return self._resolved_district_cache[cache_key]
+
+        candidates = dict(MAHARASHTRA_DISTRICT_CODES)
+        if driver is not None:
+            try:
+                sel_el = driver.find_element(By.ID, "edit-project-district")
+                for opt in Select(sel_el).options:
+                    val = (opt.get_attribute("value") or "").strip()
+                    txt = (opt.text or "").strip()
+                    if val and txt:
+                        candidates[val] = txt
+            except Exception:
+                pass
+
+        resolved = None
+        for code, name in candidates.items():
+            if name.strip().lower() == target_name.lower():
+                resolved = code
+                break
+
+        if resolved is None and configured_code in candidates:
+            if target_name.lower() in candidates[configured_code].lower():
+                resolved = configured_code
+
+        if resolved is None:
+            for code, name in candidates.items():
+                if target_name.lower() in name.strip().lower():
+                    resolved = code
+                    break
+
+        if resolved is None:
+            resolved = resolve_district_code(target_name) or configured_code
+
+        if cache_key not in self._resolved_district_cache:
+            self._resolved_district_cache[cache_key] = resolved
+            if resolved != configured_code:
+                self.logger.info(
+                    f"📍 Resolved district_name='{target_name}' -> project_district='{resolved}' (was '{configured_code}')."
+                )
+
+        return resolved
 
     def select_state_dropdown(self, driver, state_name: str = "Maharashtra", timeout: int = 8) -> bool:
         """Select state from the native <select> dropdown so district options load."""
@@ -140,7 +210,50 @@ class NavigationManager:
             self.logger.warning(f"Could not select state '{state_name}': {e}")
         return False
 
-    def select_district_dropdown(self, driver, district_name: str, max_retries: int = 3) -> bool:
+    def ensure_state_selected(self, driver, state_code=None) -> bool:
+        """Ensure the State dropdown (e.g. MAHARASHTRA='27') is selected and triggers AJAX district population."""
+        target_state = str(state_code or self.config.project_state or "27").strip()
+        xpath_state = (
+            "//select[@id='edit-project-state' or @name='project_state' "
+            "or contains(translate(@formcontrolname,'STATE','state'),'state') "
+            "or contains(translate(@id,'STATE','state'),'state')]"
+        )
+        try:
+            state_els = driver.find_elements(By.XPATH, xpath_state)
+            if not state_els:
+                return False
+            state_el = state_els[0]
+            sel_obj = Select(state_el)
+            cur_val = (sel_obj.first_selected_option.get_attribute("value") or "").strip()
+
+            dist_opts_count = 0
+            try:
+                dist_el = driver.find_element(By.ID, "edit-project-district")
+                dist_opts_count = len(Select(dist_el).options)
+            except Exception:
+                pass
+
+            if cur_val != target_state or dist_opts_count <= 1:
+                try:
+                    sel_obj.select_by_value(target_state)
+                except Exception:
+                    pass
+                driver.execute_script("""
+                    var el = arguments[0];
+                    var val = arguments[1];
+                    if (val) el.value = val;
+                    if (window.jQuery) {
+                        window.jQuery(el).val(val).trigger('change');
+                    } else {
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                """, state_el, target_state)
+                time.sleep(0.8)
+            return True
+        except Exception:
+            return False       
+
+    def select_district_dropdown(self, driver, district_name: str, max_retries: int = 3, wait_options_timeout: int = 20, allow_refresh: bool = True) -> bool:
         if not district_name:
             return True
 
@@ -150,92 +263,129 @@ class NavigationManager:
             self.logger.info("📍 Searching across all districts (no specific district filter applied).")
             return True
 
-        district_code = resolve_district_code(target_name)
-        if not district_code and getattr(self.config, "district_code", None):
-            district_code = str(self.config.district_code).strip()
-
+        preferred_code = self.get_effective_district_code(driver)
         xpath_native = (
-            "//select[contains(translate(@formcontrolname,'DISTRICT','district'),'district') "
+            "//select[@id='edit-project-district' or @name='project_district' "
+            "or contains(translate(@formcontrolname,'DISTRICT','district'),'district') "
             "or contains(translate(@id,'DISTRICT','district'),'district') "
             "or contains(translate(@name,'DISTRICT','district'),'district')]"
         )
 
         for attempt in range(1, max_retries + 1):
             try:
-                WebDriverWait(driver, 10).until(EC.presence_of_element_located((By.XPATH, xpath_native)))
+                WebDriverWait(driver, 15).until(EC.presence_of_element_located((By.XPATH, xpath_native)))
+                self.ensure_state_selected(driver, self.config.project_state)
+
+                def check_options(d):
+                    try:
+                        el = d.find_element(By.XPATH, xpath_native)
+                        s = Select(el)
+                        opts = [o.text.strip() for o in s.options if o.text and o.text.strip()]
+                        return len(opts) > 3 or any(target_name.lower() in o.lower() for o in opts)
+                    except Exception:
+                        return False
+
+                try:
+                    WebDriverWait(driver, wait_options_timeout, poll_frequency=0.5).until(check_options)
+                except TimeoutException:
+                    pass
+
                 dropdown_el = driver.find_element(By.XPATH, xpath_native)
-
-                # Wait for Angular / AJAX options to populate (if options <= 1, wait up to 4s)
                 select_obj = Select(dropdown_el)
-                if len(select_obj.options) <= 1:
-                    for _ in range(8):
-                        time.sleep(0.5)
-                        try:
-                            dropdown_el = driver.find_element(By.XPATH, xpath_native)
-                            select_obj = Select(dropdown_el)
-                            if len(select_obj.options) > 1:
-                                break
-                        except Exception:
-                            pass
 
-                # 1. First check if target district option is already in the <select> element
+                # 0. Check if already selected to target district
+                try:
+                    cur_opt = select_obj.first_selected_option
+                    cur_txt = (cur_opt.text or "").strip()
+                    cur_val = (cur_opt.get_attribute("value") or "").strip()
+                    if cur_val and (cur_txt.lower() == target_name.lower() or (preferred_code and cur_val == preferred_code and target_name.lower() in cur_txt.lower())):
+                        return True
+                except Exception:
+                    pass
+
                 matched_option = None
                 matched_value = None
-                for opt in select_obj.options:
-                    opt_txt = opt.text.strip()
-                    opt_val = opt.get_attribute("value")
-                    if opt_txt.lower() == target_name.lower() or target_name.lower() in opt_txt.lower():
-                        matched_option = opt_txt
-                        matched_value = opt_val
-                        break
-                    if district_code and opt_val == district_code:
+                options_list = list(select_obj.options)
+
+                # 1. Exact text match first
+                for opt in options_list:
+                    opt_txt = (opt.text or "").strip()
+                    opt_val = (opt.get_attribute("value") or "").strip()
+                    if opt_val and opt_txt.lower() == target_name.lower():
                         matched_option = opt_txt
                         matched_value = opt_val
                         break
 
-                if matched_option:
+                # 2. Preferred code match when name is partial
+                if not matched_option and preferred_code:
+                    for opt in options_list:
+                        opt_txt = (opt.text or "").strip()
+                        opt_val = (opt.get_attribute("value") or "").strip()
+                        if opt_val == preferred_code and target_name.lower() in opt_txt.lower():
+                            matched_option = opt_txt
+                            matched_value = opt_val
+                            break
+
+                # 3. Substring fallback
+                if not matched_option:
+                    for opt in options_list:
+                        opt_txt = (opt.text or "").strip()
+                        opt_val = (opt.get_attribute("value") or "").strip()
+                        if opt_val and target_name.lower() in opt_txt.lower():
+                            matched_option = opt_txt
+                            matched_value = opt_val
+                            break
+
+                # 4. If site AJAX failed, inject <option> from known code map
+                if (not matched_option or not matched_value) and preferred_code:
+                    canonical_name = MAHARASHTRA_DISTRICT_CODES.get(preferred_code, target_name)
+                    driver.execute_script("""
+                        var sel = arguments[0];
+                        var val = arguments[1];
+                        var label = arguments[2];
+                        var exists = Array.from(sel.options).some(function(o){ return o.value === val; });
+                        if (!exists) {
+                            var opt = document.createElement('option');
+                            opt.value = val;
+                            opt.text = label;
+                            sel.appendChild(opt);
+                        }
+                    """, dropdown_el, preferred_code, canonical_name)
+                    matched_option = canonical_name
+                    matched_value = preferred_code
+
+                if matched_option and matched_value:
                     try:
-                        select_obj.select_by_visible_text(matched_option)
+                        select_obj.select_by_value(matched_value)
                     except Exception:
-                        pass
+                        try:
+                            select_obj.select_by_visible_text(matched_option)
+                        except Exception:
+                            pass
 
                     driver.execute_script("""
                         var sel = arguments[0];
                         var val = arguments[1];
                         if (val) sel.value = val;
+                        if (window.jQuery) {
+                            window.jQuery(sel).val(val).trigger('change');
+                        }
                         sel.dispatchEvent(new Event('change', { bubbles: true }));
                         sel.dispatchEvent(new Event('input', { bubbles: true }));
                     """, dropdown_el, matched_value)
 
-                    self.logger.info(f"📍 District set to '{matched_option}' (code: {matched_value}).")
-                    time.sleep(0.5)
-                    return True
+                    try:
+                        sel_val = (Select(driver.find_element(By.XPATH, xpath_native)).first_selected_option.get_attribute("value") or "").strip()
+                    except Exception:
+                        sel_val = matched_value
 
-                # 2. If dropdown options are not pre-populated (e.g. only ['District']),
-                # inject the target district option directly using official district code!
-                if district_code:
-                    driver.execute_script("""
-                        var sel = arguments[0];
-                        var code = arguments[1];
-                        var name = arguments[2];
-                        if (sel && code) {
-                            var opt = document.createElement('option');
-                            opt.value = code;
-                            opt.text = name;
-                            opt.selected = true;
-                            sel.appendChild(opt);
-                            sel.value = code;
-                            sel.dispatchEvent(new Event('change', { bubbles: true }));
-                            sel.dispatchEvent(new Event('input', { bubbles: true }));
-                        }
-                    """, dropdown_el, district_code, target_name)
-
-                    self.logger.info(f"📍 District set to '{target_name}' (code: {district_code}, selected via search form).")
-                    time.sleep(0.5)
-                    return True
-
-                current_opts = [o.text.strip() for o in select_obj.options if o.text.strip()]
-                self.logger.warning(f"District '{target_name}' not yet in dropdown options ({current_opts[:4]}...). Waiting...")
+                    if sel_val == matched_value:
+                        self.logger.info(f"📍 District set to '{matched_option}' (code={matched_value}).")
+                        time.sleep(0.5)
+                        return True
+                else:
+                    current_opts = [o.text.strip() for o in options_list if o.text.strip()]
+                    self.logger.warning(f"District '{target_name}' not yet in dropdown options ({current_opts[:4]}...). Waiting...")
 
             except Exception as e:
                 err_summary = str(e).split("\n")[0].strip()
@@ -243,13 +393,32 @@ class NavigationManager:
                     err_summary = err_summary.split("Stacktrace:")[0].strip()
                 self.logger.warning(f"District selection attempt {attempt}/{max_retries} warning: {err_summary}")
 
-            if attempt < max_retries:
-                time.sleep(1.5)
+            try:
+                custom_control = driver.find_elements(By.XPATH, "(//ng-select | //div[contains(@class,'ng-select')])[1]")
+                if custom_control and custom_control[0].is_displayed():
+                    driver.execute_script("arguments[0].scrollIntoView({block:'center'});", custom_control[0])
+                    custom_control[0].click()
+                    time.sleep(0.5)
+                    opt = WebDriverWait(driver, 5).until(EC.element_to_be_clickable((
+                        By.XPATH, f"//*[contains(translate(text(),'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'), '{target_name.lower()}')]"
+                    )))
+                    opt.click()
+                    self.logger.info(f"📍 District set to '{target_name}' (custom dropdown).")
+                    return True
+            except Exception:
+                pass
+
+            if allow_refresh and attempt < max_retries:
+                time.sleep(3)
+                try:
+                    if self.browser.driver_is_alive(driver):
+                        driver.refresh()
+                        time.sleep(self.config.page_load_wait)
+                except Exception:
+                    pass
 
         self.logger.error(f"Could not select district '{district_name}' after {max_retries} attempts.")
         return False
-        return False
-
     def select_project_type_radio(self, driver, project_type_category: str) -> bool:
         if not project_type_category:
             return True
@@ -523,6 +692,76 @@ class NavigationManager:
 
         return False
 
+    def _get_max_pagination_page(self, driver) -> Optional[int]:
+        """Return the highest page number listed in #select-project-pagination, or None if unavailable."""
+        try:
+            pag = driver.find_element(By.ID, "select-project-pagination")
+            nums = [int(o.text.strip()) for o in Select(pag).options if o.text and o.text.strip().isdigit()]
+            return max(nums) if nums else None
+        except Exception:
+            return None
+
+    def _trigger_search_on_current_page(self, driver) -> bool:
+        """Dismiss any modal, ensure filters are set, click Search, and wait for results."""
+        self.check_and_dismiss_no_records_popup(driver)
+        if not driver.find_elements(By.ID, "edit-project-district"):
+            self.browser.safe_get(driver, self.config.base_search_url, self.config.refresh_attempts)
+
+        if self.config.project_type_category:
+            self.select_project_type_radio(driver, self.config.project_type_category)
+
+        if self.config.district_name and not self.select_district_dropdown(
+            driver, self.config.district_name, max_retries=2, wait_options_timeout=15, allow_refresh=False
+        ):
+            self.logger.warning(f"Could not select district '{self.config.district_name}' before clicking Search.")
+            return False
+
+        if self.config.pincode:
+            self.fill_pincode(driver, self.config.pincode)
+        if self.config.completion_date:
+            self.fill_completion_date(driver, self.config.completion_date)
+        if self.config.search_query:
+            self.fill_search_query(driver, self.config.search_query)
+
+        try:
+            old_html = driver.find_element(By.TAG_NAME, "html")
+        except Exception:
+            old_html = None
+
+        if not self.click_search_button(driver):
+            self.logger.warning("Could not click Search button during recovery.")
+            return False
+
+        self.logger.info("🔎 Clicked Search button with active filters; waiting for results...")
+        if old_html is not None:
+            try:
+                WebDriverWait(driver, 10).until(EC.staleness_of(old_html))
+            except TimeoutException:
+                pass
+        try:
+            WebDriverWait(driver, 15).until(lambda d: d.execute_script("return document.readyState") == "complete")
+        except TimeoutException:
+            pass
+        time.sleep(self.config.page_load_wait)
+
+        try:
+            WebDriverWait(driver, 15).until(
+                EC.presence_of_element_located((
+                    By.XPATH,
+                    "//div[contains(@class,'row') and contains(@class,'shadow')] | "
+                    "//select[@id='select-project-pagination'] | //pagination-controls | //ul[contains(@class,'pagination')] | "
+                    "//div[contains(@class,'modal') and contains(@class,'show')]"
+                ))
+            )
+        except TimeoutException:
+            pass
+
+        if self.check_and_dismiss_no_records_popup(driver):
+            return False
+
+        cards = driver.find_elements(By.CSS_SELECTOR, "div.row.shadow.p-3.mb-5.bg-body.rounded")
+        return len(cards) > 0
+
     def detect_pagination_info(self, driver) -> Tuple[Optional[int], Optional[int]]:
         """Extract total results and total pages from MahaRERA search results page.
         Returns: (total_records, total_pages)
@@ -632,30 +871,31 @@ class NavigationManager:
             self.logger.debug(f"Could not extract canonical URL template: {e}")
         return None
 
-    def build_page_url(self, page_number: int) -> str:
-        # Use canonical URL template captured from MahaRERA search results if available
-        if self.canonical_page_url_template:
+    def build_page_url(self, page_number: int, district_code: Optional[str] = None) -> str:
+        # Use canonical URL template only if it does not contain broken 'project_district=Array'
+        if self.canonical_page_url_template and "project_district=Array" not in self.canonical_page_url_template:
             return self.canonical_page_url_template.replace("page=__PAGE__", f"page={page_number}")
 
-        # Resolve district code from name if missing
-        if not self.config.district_code and self.config.district_name:
-            d_clean = self.config.district_name.strip().lower()
-            if d_clean in MAHARASHTRA_DISTRICT_CODE_MAP:
-                self.config.district_code = MAHARASHTRA_DISTRICT_CODE_MAP[d_clean]
+        skip_names = ("all", "all districts", "all / any district", "select district", "--select district--", "any", "multiple", "")
+        dist_name_clean = (self.config.district_name or "").strip().lower()
+
+        if district_code:
+            eff_district = str(district_code).strip()
+        elif dist_name_clean and dist_name_clean not in skip_names:
+            eff_district = self.get_effective_district_code()
+        else:
+            eff_district = str(self.config.district_code or "").strip()
 
         q_name = urllib.parse.quote_plus(self.config.search_query.strip()) if self.config.search_query else ""
-        q_dist = urllib.parse.quote_plus(self.config.district_code.strip()) if self.config.district_code else "0"
+        q_dist = urllib.parse.quote_plus(eff_district) if eff_district else ""
         q_state = urllib.parse.quote_plus(self.config.project_state.strip()) if self.config.project_state else "27"
         q_pin = urllib.parse.quote_plus(self.config.pincode.strip()) if self.config.pincode else ""
         q_date = urllib.parse.quote_plus(self.config.completion_date.strip()) if self.config.completion_date else ""
         q_div = urllib.parse.quote_plus(self.config.division.strip()) if self.config.division else ""
         loc_val = urllib.parse.quote_plus(self.config.locality.strip()) if self.config.locality else ""
 
-        # MahaRERA expects pincode in project_location parameter if locality is empty!
         if not loc_val and q_pin:
             loc_val = q_pin
-
-        q_type = "RevokedProjects" if "revoked" in self.config.project_type_category.lower() else "RegisteredProjects"
 
         return (
             f"{self.config.base_search_url}"
@@ -664,11 +904,10 @@ class NavigationManager:
             f"&project_completion_date={q_date}"
             f"&project_state={q_state}"
             f"&project_district={q_dist}"
-            f"&project_type={q_type}"
             f"&carpetAreas=&completionPercentages=&project_division={q_div}"
             f"&page={page_number}&op=Search"
         )
-
+        
     def step_next_page(self, driver, expected_page: int) -> bool:
         """Advance sequentially to expected_page via div.pagination a.next button."""
         try:
@@ -711,105 +950,90 @@ class NavigationManager:
         return False
 
     def go_to_results_page(self, driver, target_page: int, refresh_on_fail: bool = True) -> bool:
-        self.is_last_page_reached = False  # Always reset flag at start of new page navigation
+        """Navigate to target_page with resolved district code, UI district sync, and Search-button recovery."""
+        self.is_last_page_reached = False
+        max_nav_attempts = 2 if refresh_on_fail else 1
+        skip_names = ("all", "all districts", "all / any district", "select district", "--select district--", "any", "multiple", "")
+        has_specific_district = bool(self.config.district_name and self.config.district_name.strip().lower() not in skip_names)
+        eff_district = self.get_effective_district_code(driver)
 
-        # 1. Check live DOM and recorded page state
-        current_page = self.browser.get_driver_current_page(driver)
-        dom_p = None
-        try:
-            sp = driver.find_elements(By.CSS_SELECTOR, "div.pagination span.pagesCount, span.pagesCount")
-            if sp and sp[0].text.strip().isdigit():
-                dom_p = int(sp[0].text.strip())
-                current_page = dom_p
-                self.browser.set_driver_current_page(driver, dom_p)
-        except Exception:
-            pass
+        for attempt in range(1, max_nav_attempts + 1):
+            page_url = self.build_page_url(target_page, district_code=eff_district)
+            self.logger.info(f"🔗 Navigating directly to page {target_page} via URL (attempt {attempt}/{max_nav_attempts}): {page_url}")
 
-        sections = driver.find_elements(By.CSS_SELECTOR, "div.row.shadow.p-3.mb-5.bg-body.rounded")
-        has_results_dom = (sections and len(sections) > 0) or bool(driver.find_elements(By.CSS_SELECTOR, "div.pagination"))
+            if not self.browser.safe_get(driver, page_url, self.config.refresh_attempts):
+                self.logger.warning(f"safe_get failed for page {target_page} URL (attempt {attempt}/{max_nav_attempts})")
+                time.sleep(self.config.retry_backoff_seconds)
+                continue
 
-        if current_page == target_page and sections and len(sections) > 0:
-            self.logger.info(f"✅ Driver already on page {target_page} ({len(sections)} sections visible).")
-            return True
-
-        # 2. Only if search results are NOT in DOM at all do we re-establish session via search form
-        if not has_results_dom:
-            self.logger.info(f"🔎 Establishing search session via form filters to reach page {target_page}...")
-            if not self.apply_search_filters_and_search(driver):
-                self.logger.error("Could not establish search session via search form filters.")
-                return False
-            current_page = 1
-            self.browser.set_driver_current_page(driver, 1)
-
-        # If target is page 1, we are already there!
-        if target_page == 1:
-            self.extract_canonical_url_template(driver)
-            self.browser.set_driver_current_page(driver, 1)
-            return True
-
-        # 3. For target_page > 1: Read current page from live DOM
-        cur_p = None
-        try:
-            sp = driver.find_elements(By.CSS_SELECTOR, "div.pagination span.pagesCount, span.pagesCount")
-            if sp and sp[0].text.strip().isdigit():
-                cur_p = int(sp[0].text.strip())
-        except Exception:
-            pass
-        if cur_p is None:
-            cur_p = getattr(driver, "_current_page", 1)
-
-        # Case A: We are behind target_page -> Advance sequentially inside the live search session
-        if cur_p is not None and cur_p < target_page:
-            while cur_p < target_page:
-                next_target = cur_p + 1
-
-                # Check if direct link for target_page is directly clickable in pagination bar
-                direct_links = driver.find_elements(
-                    By.XPATH,
-                    f"//div[contains(@class,'pagination')]//a[normalize-space()='{target_page}'] | "
-                    f"//ul[contains(@class,'pagination')]//a[normalize-space()='{target_page}']"
+            try:
+                WebDriverWait(driver, 15).until(
+                    EC.presence_of_element_located((
+                        By.XPATH,
+                        "//div[contains(@class,'row') and contains(@class,'shadow')] | "
+                        "//select[@id='select-project-pagination'] | //pagination-controls | //ul[contains(@class,'pagination')] | "
+                        "//div[contains(@class,'modal') and contains(@class,'show')]"
+                    ))
                 )
-                if direct_links and direct_links[0].is_displayed() and next_target != target_page:
-                    try:
-                        driver.execute_script("arguments[0].scrollIntoView({block:'center'}); arguments[0].click();", direct_links[0])
-                        time.sleep(2)
-                        WebDriverWait(driver, 15).until(
-                            EC.presence_of_element_located((By.CSS_SELECTOR, "div.row.shadow.p-3.mb-5.bg-body.rounded"))
-                        )
+            except TimeoutException:
+                pass
+
+            popup_seen = self.check_and_dismiss_no_records_popup(driver)
+            cards = driver.find_elements(By.CSS_SELECTOR, "div.row.shadow.p-3.mb-5.bg-body.rounded")
+
+            if popup_seen or not cards:
+                self.logger.info(
+                    f"🔄 Page {target_page} showed {'popup' if popup_seen else '0 project cards'} — recovering via Search..."
+                )
+                search_ok = self._trigger_search_on_current_page(driver)
+                if search_ok:
+                    max_pag = self._get_max_pagination_page(driver)
+                    if target_page == 1:
+                        if has_specific_district:
+                            self.select_district_dropdown(
+                                driver, self.config.district_name, max_retries=1, wait_options_timeout=3, allow_refresh=False
+                            )
                         self.browser.set_driver_current_page(driver, target_page)
-                        self.logger.info(f"🎯 Jumped directly to page {target_page} via pagination number link.")
+                        self.logger.info(f"✅ Landed on page {target_page} via Search button.")
                         return True
-                    except Exception:
-                        pass
 
-                self.logger.info(f"🖱️ Advancing sequentially from page {cur_p} to page {next_target} (target: {target_page})...")
-                if not self.step_next_page(driver, next_target):
-                    if self.is_last_page_reached:
-                        self.logger.info(f"🏁 Reached end of available search results at page {cur_p}. Cannot advance to page {target_page}.")
+                    if max_pag is not None and target_page > max_pag + 5:
+                        self.logger.info(f"🏁 Page {target_page} appears beyond last pagination range (~{max_pag + 4}).")
+                        self.is_last_page_reached = True
                         return False
-                    self.logger.warning(f"Could not advance step from page {cur_p} to {next_target}.")
-                    break
-                cur_p = next_target
 
-            if cur_p == target_page:
-                return True
+                    self.logger.info(f"➡️ Search succeeded (page 1 loaded); navigating to target page {target_page}...")
+                    if self.browser.safe_get(driver, page_url, self.config.refresh_attempts):
+                        try:
+                            WebDriverWait(driver, 15).until(
+                                EC.presence_of_element_located((
+                                    By.XPATH,
+                                    "//div[contains(@class,'row') and contains(@class,'shadow')] | "
+                                    "//div[contains(@class,'modal') and contains(@class,'show')]"
+                                ))
+                            )
+                        except TimeoutException:
+                            pass
+                        if self.check_and_dismiss_no_records_popup(driver):
+                            self.is_last_page_reached = True
+                            return False
+                        cards = driver.find_elements(By.CSS_SELECTOR, "div.row.shadow.p-3.mb-5.bg-body.rounded")
 
-        # Case B: We are ahead of target_page (e.g. retry after jump) -> Re-establish from page 1 and step forward
-        if cur_p is not None and cur_p > target_page:
-            self.logger.info(f"🔄 Current page {cur_p} is ahead of target page {target_page}. Re-establishing from page 1...")
-            if not self.apply_search_filters_and_search(driver):
-                return False
-            cur_p = 1
-            self.browser.set_driver_current_page(driver, 1)
-            while cur_p < target_page:
-                next_target = cur_p + 1
-                if not self.step_next_page(driver, next_target):
-                    return False
-                cur_p = next_target
-            if cur_p == target_page:
-                return True
+                if not cards:
+                    self.logger.info(f"🔄 No records loaded for page {target_page}. Retrying (attempt {attempt}/{max_nav_attempts})...")
+                    time.sleep(self.config.retry_backoff_seconds)
+                    continue
+
+            if has_specific_district and driver.find_elements(By.ID, "edit-project-district"):
+                self.select_district_dropdown(
+                    driver, self.config.district_name, max_retries=1, wait_options_timeout=3, allow_refresh=False
+                )
+
+            self.browser.set_driver_current_page(driver, target_page)
+            self.logger.info(f"✅ Successfully landed on page {target_page} via direct URL.")
+            return True
 
         self.browser.reset_driver_page_state(driver)
-        self.logger.error(f"❌ Failed go_to_results_page: could not reach page {target_page}.")
+        self.logger.error(f"❌ Failed go_to_results_page: failed to reach page {target_page} after {max_nav_attempts} attempts.")
         return False
 

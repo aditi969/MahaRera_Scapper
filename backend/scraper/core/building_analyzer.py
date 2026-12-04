@@ -350,15 +350,15 @@ def generate_analyzed_building_wise_details(row: Any) -> Dict[str, Any]:
         
     get_fn = row.get if hasattr(row, "get") else lambda k, default=None: getattr(row, k, default)
 
-    reg_no = clean_val(get_fn("Registration Number") or get_fn("Rera ID") or get_fn("registration_number") or get_fn("rera_id"))
-    proj_name = clean_val(get_fn("Project Name") or get_fn("project_name"))
-    district = clean_val(get_fn("District") or get_fn("district"))
+    reg_no = clean_val(get_fn("registration_number") or get_fn("rera_id") or get_fn("Registration Number") or get_fn("Rera ID"))
+    proj_name = clean_val(get_fn("project_name") or get_fn("Project Name"))
+    district = clean_val(get_fn("district") or get_fn("District"))
 
     # Four source columns
     building_raw = get_fn("building_details")
-    apt_raw = get_fn("Summary_of_Apartments/Units") or get_fn("summary_of_apartments")
+    apt_raw = get_fn("summary_of_apartments") or get_fn("Summary_of_Apartments/Units")
     bhk_raw = get_fn("bhk_details")
-    parking_raw = get_fn("All_Parking_Details") or get_fn("all_parking_details")
+    parking_raw = get_fn("all_parking_details") or get_fn("All_Parking_Details")
 
     building_dict = parse_dict_safely(building_raw)
     apt_dict = parse_dict_safely(apt_raw)
@@ -372,9 +372,9 @@ def generate_analyzed_building_wise_details(row: Any) -> Dict[str, Any]:
     total_booked_count = sum(b.get("sold_units", 0) + b.get("booked_units", 0) for b in buildings_list)
 
     # Bank details
-    bank_name = clean_val(get_fn("Bank Name") or get_fn("bank_name"))
-    ifsc_code = clean_val(get_fn("IFSC Code") or get_fn("ifsc_code"))
-    bank_address = clean_val(get_fn("Bank Address") or get_fn("bank_address"))
+    bank_name = clean_val(get_fn("bank_name") or get_fn("Bank Name"))
+    ifsc_code = clean_val(get_fn("ifsc_code") or get_fn("IFSC Code"))
+    bank_address = clean_val(get_fn("bank_address") or get_fn("Bank Address"))
 
     payload: Dict[str, Any] = {
         "registration_number": reg_no,

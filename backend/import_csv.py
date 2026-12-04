@@ -6,6 +6,7 @@ Usage:
 """
 import sys
 import argparse
+import re
 from pathlib import Path
 
 # Add backend and project root to sys.path
@@ -21,6 +22,34 @@ from app.database.session import SessionLocal, init_db
 from app.processing.pipeline import IngestionPipeline
 
 
+def recombine_split_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """Recombine CSV fields split into base, _part2, _part3, etc. columns."""
+    split_columns = {}
+    for column in df.columns:
+        if not isinstance(column, str):
+            continue
+        match = re.fullmatch(r"(.+)_part(\d+)", column)
+        if match and int(match.group(2)) >= 2:
+            split_columns.setdefault(match.group(1), []).append(
+                (int(match.group(2)), column)
+            )
+
+    combined_df = df.copy()
+    for base_column, parts in split_columns.items():
+        if base_column in combined_df.columns:
+            combined = combined_df[base_column].fillna("").astype(str)
+        else:
+            combined = pd.Series("", index=combined_df.index, dtype="object")
+
+        for _, part_column in sorted(parts):
+            combined += combined_df[part_column].fillna("").astype(str)
+
+        combined_df[base_column] = combined
+        combined_df.drop(columns=[column for _, column in parts], inplace=True)
+
+    return combined_df
+
+
 def import_csv_to_db(csv_path: str, job_id: str = "csv-import"):
     path = Path(csv_path)
     if not path.exists():
@@ -28,7 +57,7 @@ def import_csv_to_db(csv_path: str, job_id: str = "csv-import"):
         sys.exit(1)
 
     print(f"📁 Reading CSV: {path.resolve()}")
-    df = pd.read_csv(path)
+    df = recombine_split_columns(pd.read_csv(path, dtype=str))
     print(f"📊 Found {len(df)} rows and {len(df.columns)} columns.")
 
     init_db()

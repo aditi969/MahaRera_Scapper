@@ -13,12 +13,12 @@ import subprocess
 import time
 from datetime import datetime
 from io import BytesIO
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import desc, func, or_
+from sqlalchemy import desc, or_
 from sqlalchemy.orm import Session
 
-from app.models.models import ScrapeLog
+from app.models.models import ScrapeJob, ScrapeLog
 
 try:
     import cv2
@@ -137,50 +137,313 @@ def run_synthetic_ocr_test(tesseract_cmd: Optional[str]) -> Dict[str, Any]:
         }
 
 
+_TIMESTAMPED_LOG_RE = re.compile(
+    r"^\[(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\]\s+\[([^\]]+)\]\s+(.*)$"
+)
+_LEVEL_LOG_RE = re.compile(r"^\[(INFO|WARNING|ERROR|DEBUG)\]\s+(.*)$")
+_OCR_ATTEMPT_RE = re.compile(
+    r"Captcha OCR attempt\s+(\d+)\s*->\s*'([^']*)'", re.IGNORECASE
+)
+
+
+def _parse_log_origin(message: str) -> Tuple[str, str, str]:
+    """Classify a ScrapeLog row into (stream_type, thread_name, clean_body).
+
+    ScraperRunner emits each ScraperLogger event to PostgreSQL up to 3 times:
+      1) 'timestamped': '[YYYY-MM-DD HH:MM:SS] [ThreadName] <body>'
+      2) 'raw':         '<body>'
+      3) 'level':       '[INFO] <body>'
+    """
+    msg = (message or "").strip()
+    ts_match = _TIMESTAMPED_LOG_RE.match(msg)
+    if ts_match:
+        return "timestamped", ts_match.group(2).strip(), ts_match.group(3).strip()
+
+    lvl_match = _LEVEL_LOG_RE.match(msg)
+    if lvl_match:
+        return "level", "default", lvl_match.group(2).strip()
+
+    return "raw", "default", msg
+
+
+def _select_canonical_job_logs(
+    raw_logs: List[ScrapeLog],
+) -> List[Tuple[ScrapeLog, str, str]]:
+    """Return one deduplicated canonical log stream per job, preserving thread context."""
+    parsed = [(log, *_parse_log_origin(log.message)) for log in raw_logs]
+    stream_types = {stype for _, stype, _, _ in parsed}
+
+    if "timestamped" in stream_types:
+        chosen = "timestamped"
+    elif "raw" in stream_types:
+        chosen = "raw"
+    else:
+        chosen = "level"
+
+    return [
+        (log, thread_name, body)
+        for log, stype, thread_name, body in parsed
+        if stype == chosen
+    ]
+
+
+def _classify_captcha_body(body: str) -> Tuple[Optional[str], Dict[str, Any]]:
+    """Identify the CAPTCHA lifecycle event encoded in a cleaned log message."""
+    lower = body.lower()
+    attempt_match = _OCR_ATTEMPT_RE.search(body)
+    if attempt_match:
+        return "attempt", {
+            "attempt_no": int(attempt_match.group(1)),
+            "ocr_text": attempt_match.group(2),
+        }
+    if "captcha ocr attempt" in lower:
+        return "attempt", {"attempt_no": None, "ocr_text": ""}
+    if "captcha accepted" in lower:
+        return "accepted", {}
+    if "invalid captcha" in lower:
+        return "rejected", {}
+    if "refreshing captcha" in lower:
+        return "refresh", {}
+    if "captcha_blocked" in lower:
+        return "blocked", {}
+    if "captcha attempt error" in lower:
+        return "error", {}
+    return None, {}
+
+
+def _analyze_job_captcha_logs(
+    job: Optional[ScrapeJob],
+    raw_logs: List[ScrapeLog],
+    job_id: str,
+) -> Dict[str, Any]:
+    """Compute retry counts, OCR accuracy %, and attempt-level verification for one job."""
+    canonical = _select_canonical_job_logs(raw_logs)
+
+    total_attempts = 0
+    total_accepted = 0
+    total_rejected = 0
+    total_refreshes = 0
+    total_blocked = 0
+    first_try_solves = 0
+    last_attempt_at: Optional[str] = None
+    last_solved_at: Optional[str] = None
+
+    pending_by_thread: Dict[str, Dict[str, Any]] = {}
+    retries_in_solve: Dict[str, int] = {}
+    attempts_detail: List[Dict[str, Any]] = []
+    canonical_events: List[Dict[str, Any]] = []
+
+    for log, thread_name, body in canonical:
+        event_kind, meta = _classify_captcha_body(body)
+        if not event_kind:
+            continue
+
+        ts_iso = log.created_at.isoformat() if log.created_at else None
+        canonical_events.append({
+            "id": log.id,
+            "job_id": job_id,
+            "level": log.level,
+            "message": body,
+            "thread": thread_name,
+            "event_kind": event_kind,
+            "timestamp": ts_iso,
+        })
+
+        if event_kind == "attempt":
+            total_attempts += 1
+            last_attempt_at = ts_iso or last_attempt_at
+            prev_pending = pending_by_thread.get(thread_name)
+            if prev_pending and prev_pending.get("is_correct") is None:
+                prev_pending["verdict"] = "Unresolved"
+
+            attempt_rec = {
+                "id": log.id,
+                "thread": thread_name,
+                "attempt_no": meta.get("attempt_no"),
+                "ocr_text": meta.get("ocr_text", ""),
+                "is_retry": retries_in_solve.get(thread_name, 0) > 0,
+                "is_correct": None,
+                "verdict": "Unresolved",
+                "timestamp": ts_iso,
+            }
+            pending_by_thread[thread_name] = attempt_rec
+            attempts_detail.append(attempt_rec)
+
+        elif event_kind == "accepted":
+            total_accepted += 1
+            last_attempt_at = ts_iso or last_attempt_at
+            last_solved_at = ts_iso or last_solved_at
+            pending = pending_by_thread.pop(thread_name, None)
+            if pending is not None:
+                pending["is_correct"] = True
+                pending["verdict"] = "Correct"
+                if (
+                    retries_in_solve.get(thread_name, 0) == 0
+                    and (pending.get("attempt_no") in (1, None))
+                ):
+                    first_try_solves += 1
+            elif retries_in_solve.get(thread_name, 0) == 0:
+                first_try_solves += 1
+            retries_in_solve[thread_name] = 0
+
+        elif event_kind == "rejected":
+            total_rejected += 1
+            last_attempt_at = ts_iso or last_attempt_at
+            retries_in_solve[thread_name] = retries_in_solve.get(thread_name, 0) + 1
+            pending = pending_by_thread.pop(thread_name, None)
+            if pending is not None:
+                pending["is_correct"] = False
+                pending["verdict"] = "Incorrect"
+
+        elif event_kind == "refresh":
+            total_refreshes += 1
+
+        elif event_kind == "blocked":
+            total_blocked += 1
+            pending = pending_by_thread.pop(thread_name, None)
+            if pending is not None and pending.get("is_correct") is None:
+                pending["is_correct"] = False
+                pending["verdict"] = "Blocked"
+            retries_in_solve[thread_name] = 0
+
+        elif event_kind == "error":
+            retries_in_solve[thread_name] = retries_in_solve.get(thread_name, 0) + 1
+            pending = pending_by_thread.pop(thread_name, None)
+            if pending is not None:
+                pending["is_correct"] = False
+                pending["verdict"] = "Error"
+
+    retries_used = max(total_attempts - total_accepted, total_rejected) if total_attempts > 0 else 0
+    ocr_accuracy = round((total_accepted / total_attempts) * 100, 1) if total_attempts > 0 else None
+
+    total_sessions = total_accepted + total_blocked
+    if total_sessions > 0:
+        solve_rate = round((total_accepted / total_sessions) * 100, 1)
+    elif total_attempts > 0:
+        solve_rate = 0.0
+    else:
+        solve_rate = None
+
+    avg_attempts = (
+        round(total_attempts / total_accepted, 2)
+        if total_accepted > 0
+        else (float(total_attempts) if total_attempts > 0 else None)
+    )
+
+    if total_attempts == 0:
+        verification_status = "NO_CAPTCHA_NEEDED"
+        verification_label = "No CAPTCHA Used"
+        is_correct = True
+    elif total_accepted > 0 and total_blocked == 0:
+        if retries_used == 0:
+            verification_status = "VERIFIED_FIRST_TRY"
+            verification_label = "Correct (1st-Try)"
+        else:
+            verification_status = "VERIFIED_WITH_RETRIES"
+            verification_label = "Correct (With Retries)"
+        is_correct = True
+    elif total_accepted > 0 and total_blocked > 0:
+        verification_status = "PARTIAL_BLOCKED"
+        verification_label = "Partial (Had Blocked)"
+        is_correct = False
+    else:
+        verification_status = "FAILED"
+        verification_label = "Incorrect / Blocked"
+        is_correct = False
+
+    return {
+        "job_id": job_id,
+        "district_name": job.district_name if job else "Unknown",
+        "start_page": job.start_page if job else None,
+        "end_page": job.end_page if job else None,
+        "job_status": job.status if job else "UNKNOWN",
+        "projects_extracted": job.projects_extracted if job else 0,
+        "projects_failed": job.projects_failed if job else 0,
+        "started_at": job.started_at.isoformat() if job and job.started_at else None,
+        "completed_at": job.completed_at.isoformat() if job and job.completed_at else None,
+        "created_at": job.created_at.isoformat() if job and job.created_at else None,
+        "total_attempts": total_attempts,
+        "total_accepted": total_accepted,
+        "total_rejected": total_rejected,
+        "retries_used": retries_used,
+        "total_refreshes": total_refreshes,
+        "total_blocked": total_blocked,
+        "first_try_solves": first_try_solves,
+        "ocr_accuracy_percent": ocr_accuracy,
+        "solve_rate_percent": solve_rate,
+        "avg_attempts_per_solve": avg_attempts,
+        "is_correct": is_correct,
+        "verification_status": verification_status,
+        "verification_label": verification_label,
+        "attempts": list(reversed(attempts_detail)),
+        "_last_attempt_at": last_attempt_at,
+        "_last_solved_at": last_solved_at,
+        "_events": canonical_events,
+    }
+
+
 def get_captcha_operational_metrics(db: Session) -> Dict[str, Any]:
-    """Aggregate real-time CAPTCHA operational metrics from scrape_logs."""
+    """Aggregate deduplicated overall and per-job CAPTCHA operational metrics from scrape_logs."""
     try:
-        # OCR attempts
-        attempts_count = db.query(func.count(ScrapeLog.id)).filter(
-            ScrapeLog.message.ilike("%Captcha OCR attempt%")
-        ).scalar() or 0
+        jobs = db.query(ScrapeJob).order_by(desc(ScrapeJob.created_at)).all()
+        job_map = {j.job_id: j for j in jobs}
 
-        # Accepted captchas
-        accepted_count = db.query(func.count(ScrapeLog.id)).filter(
-            ScrapeLog.message.ilike("%Captcha accepted%")
-        ).scalar() or 0
+        raw_logs = (
+            db.query(ScrapeLog)
+            .filter(
+                or_(
+                    ScrapeLog.message.ilike("%Captcha%"),
+                    ScrapeLog.message.ilike("%CAPTCHA%"),
+                )
+            )
+            .order_by(ScrapeLog.id.asc())
+            .all()
+        )
 
-        # Rejected captchas
-        rejected_count = db.query(func.count(ScrapeLog.id)).filter(
-            ScrapeLog.message.ilike("%Invalid captcha%")
-        ).scalar() or 0
+        logs_by_job: Dict[str, List[ScrapeLog]] = {}
+        for log in raw_logs:
+            logs_by_job.setdefault(log.job_id, []).append(log)
 
-        # Blocked captchas
-        blocked_count = db.query(func.count(ScrapeLog.id)).filter(
-            ScrapeLog.message.ilike("%CAPTCHA_BLOCKED%")
-        ).scalar() or 0
+        ordered_job_ids: List[str] = [j.job_id for j in jobs]
+        for jid in logs_by_job:
+            if jid not in job_map:
+                ordered_job_ids.append(jid)
 
-        # Canvas refreshes
-        refreshes_count = db.query(func.count(ScrapeLog.id)).filter(
-            ScrapeLog.message.ilike("%Refreshing captcha%")
-        ).scalar() or 0
+        job_breakdown: List[Dict[str, Any]] = []
+        all_events: List[Dict[str, Any]] = []
 
-        # Last attempt timestamp
-        last_attempt = db.query(ScrapeLog.created_at).filter(
-            ScrapeLog.message.ilike("%Captcha%")
-        ).order_by(desc(ScrapeLog.created_at)).first()
+        attempts_count = 0
+        accepted_count = 0
+        rejected_count = 0
+        blocked_count = 0
+        refreshes_count = 0
+        retries_count = 0
+        first_try_count = 0
+        last_attempt_at: Optional[str] = None
+        last_solved_at: Optional[str] = None
 
-        last_attempt_at = last_attempt[0].isoformat() if last_attempt and last_attempt[0] else None
+        for jid in ordered_job_ids:
+            analysis = _analyze_job_captcha_logs(job_map.get(jid), logs_by_job.get(jid, []), jid)
+            events = analysis.pop("_events", [])
+            job_last_attempt = analysis.pop("_last_attempt_at", None)
+            job_last_solved = analysis.pop("_last_solved_at", None)
 
-        # Last solved timestamp
-        last_solved = db.query(ScrapeLog.created_at).filter(
-            ScrapeLog.message.ilike("%Captcha accepted%")
-        ).order_by(desc(ScrapeLog.created_at)).first()
+            attempts_count += analysis["total_attempts"]
+            accepted_count += analysis["total_accepted"]
+            rejected_count += analysis["total_rejected"]
+            blocked_count += analysis["total_blocked"]
+            refreshes_count += analysis["total_refreshes"]
+            retries_count += analysis["retries_used"]
+            first_try_count += analysis["first_try_solves"]
+            all_events.extend(events)
 
-        last_solved_at = last_solved[0].isoformat() if last_solved and last_solved[0] else None
+            if job_last_attempt and (last_attempt_at is None or job_last_attempt > last_attempt_at):
+                last_attempt_at = job_last_attempt
+            if job_last_solved and (last_solved_at is None or job_last_solved > last_solved_at):
+                last_solved_at = job_last_solved
 
-        # Solve rate calculation:
-        # Total solved sessions vs (solved sessions + blocked sessions)
+            job_breakdown.append(analysis)
+
         total_sessions = accepted_count + blocked_count
         if total_sessions > 0:
             solve_rate = round((accepted_count / total_sessions) * 100, 1)
@@ -189,48 +452,35 @@ def get_captcha_operational_metrics(db: Session) -> Dict[str, Any]:
         else:
             solve_rate = 100.0 if attempts_count == 0 else 0.0
 
-        # Average attempts per successful solve
+        ocr_accuracy = (
+            round((accepted_count / attempts_count) * 100, 1)
+            if attempts_count > 0
+            else 100.0
+        )
+
         avg_attempts = (
             round(attempts_count / accepted_count, 2)
             if accepted_count > 0
             else (round(attempts_count, 2) if attempts_count > 0 else 1.0)
         )
 
-        # Recent 10 CAPTCHA events
-        recent_logs = (
-            db.query(ScrapeLog)
-            .filter(
-                or_(
-                    ScrapeLog.message.ilike("%Captcha%"),
-                    ScrapeLog.message.ilike("%CAPTCHA%"),
-                )
-            )
-            .order_by(desc(ScrapeLog.created_at))
-            .limit(10)
-            .all()
-        )
-
-        recent_events = [
-            {
-                "id": log.id,
-                "job_id": log.job_id,
-                "level": log.level,
-                "message": log.message,
-                "timestamp": log.created_at.isoformat() if log.created_at else None,
-            }
-            for log in recent_logs
-        ]
+        all_events.sort(key=lambda e: e["id"], reverse=True)
+        recent_events = all_events[:15]
 
         return {
             "total_attempts": attempts_count,
             "total_accepted": accepted_count,
             "total_rejected": rejected_count,
+            "total_retries": retries_count,
             "total_blocked": blocked_count,
             "total_refreshes": refreshes_count,
+            "first_try_solves": first_try_count,
+            "ocr_accuracy_percent": ocr_accuracy,
             "solve_rate_percent": solve_rate,
             "avg_attempts_per_solve": avg_attempts,
             "last_attempt_at": last_attempt_at,
             "last_solved_at": last_solved_at,
+            "job_breakdown": job_breakdown,
             "recent_events": recent_events,
         }
     except Exception as e:
@@ -238,12 +488,16 @@ def get_captcha_operational_metrics(db: Session) -> Dict[str, Any]:
             "total_attempts": 0,
             "total_accepted": 0,
             "total_rejected": 0,
+            "total_retries": 0,
             "total_blocked": 0,
             "total_refreshes": 0,
+            "first_try_solves": 0,
+            "ocr_accuracy_percent": 100.0,
             "solve_rate_percent": 100.0,
             "avg_attempts_per_solve": 1.0,
             "last_attempt_at": None,
             "last_solved_at": None,
+            "job_breakdown": [],
             "recent_events": [],
             "error": str(e),
         }

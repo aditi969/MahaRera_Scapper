@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { CardSkeleton, TableSkeleton } from "@/components/ui/LoadingSkeleton";
 import { fetchCaptchaHealth, testCaptchaOcr } from "@/lib/api";
-import { CaptchaHealthData } from "@/types";
+import { CaptchaHealthData, CaptchaJobBreakdown } from "@/types";
 import {
   ScanEye,
   CheckCircle2,
@@ -15,10 +15,12 @@ import {
   Check,
   XCircle,
   FileSearch,
-  Cpu,
   Layers,
-  ShieldCheck,
   Terminal,
+  ChevronDown,
+  ChevronRight,
+  BarChart3,
+  AlertTriangle,
 } from "lucide-react";
 
 export default function CaptchaHealthPage() {
@@ -28,6 +30,8 @@ export default function CaptchaHealthPage() {
   const [lastChecked, setLastChecked] = useState<Date | null>(null);
   const [checking, setChecking] = useState(false);
   const [testingOcr, setTestingOcr] = useState(false);
+  const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
+  const [attemptFilter, setAttemptFilter] = useState<"all" | "correct" | "incorrect">("all");
 
   const loadData = async (runTest = false) => {
     try {
@@ -322,16 +326,33 @@ export default function CaptchaHealthPage() {
 
       {/* Operational Metrics Cards */}
       <div>
-        <h3 className="text-xs font-semibold text-gray-700 uppercase tracking-wider mb-3">
-          CAPTCHA Engine Operational Metrics (All Jobs)
-        </h3>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 mb-3">
+          <h3 className="text-xs font-semibold text-gray-700 uppercase tracking-wider">
+            CAPTCHA Engine Operational Metrics (Deduplicated Across All Jobs)
+          </h3>
+          <span className="text-[11px] text-gray-500">
+            1× canonical telemetry • OCR Accuracy = Accepted ÷ Total Attempts • Solve Rate = Accepted ÷ (Accepted + Blocked)
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-4 gap-3">
           <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
-            <span className="text-[11px] font-medium text-gray-500 block mb-1">Solve Success Rate</span>
+            <span className="text-[11px] font-medium text-gray-500 block mb-1">OCR Accuracy (%)</span>
+            <span className="text-2xl font-bold text-teal-600">
+              {metrics?.ocr_accuracy_percent !== undefined ? `${metrics.ocr_accuracy_percent}%` : "100%"}
+            </span>
+            <span className="text-[10px] text-gray-400 block mt-1">
+              {metrics?.total_accepted ?? 0} correct of {metrics?.total_attempts ?? 0} OCR guesses
+            </span>
+          </div>
+
+          <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
+            <span className="text-[11px] font-medium text-gray-500 block mb-1">Session Solve Rate</span>
             <span className="text-2xl font-bold text-emerald-600">
               {metrics?.solve_rate_percent !== undefined ? `${metrics.solve_rate_percent}%` : "100%"}
             </span>
-            <span className="text-[10px] text-gray-400 block mt-1">Accepted vs Blocked</span>
+            <span className="text-[10px] text-gray-400 block mt-1">
+              Accepted ({metrics?.total_accepted ?? 0}) vs Blocked ({metrics?.total_blocked ?? 0})
+            </span>
           </div>
 
           <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
@@ -339,23 +360,39 @@ export default function CaptchaHealthPage() {
             <span className="text-2xl font-bold text-gray-900">
               {metrics?.total_attempts ?? 0}
             </span>
-            <span className="text-[10px] text-gray-400 block mt-1">Inference passes</span>
+            <span className="text-[10px] text-gray-400 block mt-1">
+              Unique OCR submissions across jobs
+            </span>
           </div>
 
           <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
-            <span className="text-[11px] font-medium text-gray-500 block mb-1">Accepted Captchas</span>
-            <span className="text-2xl font-bold text-teal-600">
+            <span className="text-[11px] font-medium text-gray-500 block mb-1">Accepted (Correct)</span>
+            <span className="text-2xl font-bold text-emerald-700">
               {metrics?.total_accepted ?? 0}
             </span>
-            <span className="text-[10px] text-gray-400 block mt-1">Verified on MahaRERA</span>
+            <span className="text-[10px] text-gray-400 block mt-1">
+              Verified on MahaRERA ({metrics?.first_try_solves ?? 0} on 1st try)
+            </span>
           </div>
 
           <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
-            <span className="text-[11px] font-medium text-gray-500 block mb-1">Invalid Rejections</span>
+            <span className="text-[11px] font-medium text-gray-500 block mb-1">Retries Used (Invalid)</span>
             <span className="text-2xl font-bold text-amber-600">
-              {metrics?.total_rejected ?? 0}
+              {metrics?.total_retries ?? metrics?.total_rejected ?? 0}
             </span>
-            <span className="text-[10px] text-gray-400 block mt-1">Auto-retried by scraper</span>
+            <span className="text-[10px] text-gray-400 block mt-1">
+              Rejected guesses auto-retried
+            </span>
+          </div>
+
+          <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
+            <span className="text-[11px] font-medium text-gray-500 block mb-1">First-Try Solves</span>
+            <span className="text-2xl font-bold text-cyan-600">
+              {metrics?.first_try_solves ?? 0}
+            </span>
+            <span className="text-[10px] text-gray-400 block mt-1">
+              Solved cleanly with 0 retries
+            </span>
           </div>
 
           <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
@@ -363,7 +400,9 @@ export default function CaptchaHealthPage() {
             <span className="text-2xl font-bold text-blue-600">
               {metrics?.total_refreshes ?? 0}
             </span>
-            <span className="text-[10px] text-gray-400 block mt-1">Page reloads on retry</span>
+            <span className="text-[10px] text-gray-400 block mt-1">
+              Page reloads after round retries
+            </span>
           </div>
 
           <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
@@ -371,9 +410,336 @@ export default function CaptchaHealthPage() {
             <span className="text-2xl font-bold text-indigo-600">
               {metrics?.avg_attempts_per_solve ?? 1.0}
             </span>
-            <span className="text-[10px] text-gray-400 block mt-1">Attempts per success</span>
+            <span className="text-[10px] text-gray-400 block mt-1">
+              Attempts needed per accepted CAPTCHA
+            </span>
           </div>
         </div>
+      </div>
+
+      {/* Per-Job CAPTCHA Retry, Accuracy & Verification Analysis */}
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-gray-200 bg-gray-50/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <BarChart3 className="w-4 h-4 text-teal-600" />
+            <div>
+              <h3 className="font-semibold text-gray-900 text-sm">
+                Per-Job CAPTCHA Retry, Accuracy & Verification Analysis
+              </h3>
+              <p className="text-[11px] text-gray-500">
+                Inspect how many retries each scraping job used, its OCR accuracy %, and whether CAPTCHA solving succeeded. Click any job row to audit individual OCR guesses.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-mono text-gray-500 shrink-0">
+            {metrics?.job_breakdown?.length ?? 0} Jobs Tracked
+          </span>
+        </div>
+
+        {metrics?.job_breakdown && metrics.job_breakdown.length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-gray-50 border-b border-gray-200 text-[11px] font-semibold text-gray-600 uppercase tracking-wider">
+                  <th className="py-3 px-4">Job / District</th>
+                  <th className="py-3 px-3 text-right">Extracted</th>
+                  <th className="py-3 px-3 text-right">OCR Attempts</th>
+                  <th className="py-3 px-3 text-right">Correct (1st Try)</th>
+                  <th className="py-3 px-3 text-right">Retries Used</th>
+                  <th className="py-3 px-3 text-right">Refreshes</th>
+                  <th className="py-3 px-4">OCR Accuracy %</th>
+                  <th className="py-3 px-3 text-right">Solve Rate</th>
+                  <th className="py-3 px-4">Correct / Verdict</th>
+                  <th className="py-3 px-3 text-center">Audit</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {metrics.job_breakdown.map((job: CaptchaJobBreakdown) => {
+                  const isExpanded = expandedJobId === job.job_id;
+                  const filteredAttempts = (job.attempts || []).filter((att) => {
+                    if (attemptFilter === "correct") return att.is_correct === true;
+                    if (attemptFilter === "incorrect") return att.is_correct === false;
+                    return true;
+                  });
+                  const accuracy = job.ocr_accuracy_percent;
+
+                  return (
+                    <React.Fragment key={job.job_id}>
+                      <tr
+                        onClick={() => {
+                          setExpandedJobId(isExpanded ? null : job.job_id);
+                          setAttemptFilter("all");
+                        }}
+                        className={`cursor-pointer transition-colors ${
+                          isExpanded ? "bg-teal-50/40" : "hover:bg-gray-50"
+                        }`}
+                      >
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-2">
+                            {isExpanded ? (
+                              <ChevronDown className="w-4 h-4 text-teal-600 shrink-0" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4 text-gray-400 shrink-0" />
+                            )}
+                            <div>
+                              <div className="font-semibold text-gray-900 flex items-center gap-1.5">
+                                <span>{job.district_name}</span>
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-gray-100 text-gray-600">
+                                  {job.job_id}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-gray-500 mt-0.5 flex items-center gap-2">
+                                <span>
+                                  Pages {job.start_page ?? "?"}–{job.end_page ?? "?"}
+                                </span>
+                                <span>•</span>
+                                <span className="font-mono">{job.job_status}</span>
+                                {job.started_at && (
+                                  <>
+                                    <span>•</span>
+                                    <span>{new Date(job.started_at).toLocaleString()}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono font-semibold text-gray-800">
+                          {job.projects_extracted}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono font-semibold text-gray-900">
+                          {job.total_attempts}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono">
+                          <span className="font-semibold text-emerald-700">{job.total_accepted}</span>
+                          {job.total_accepted > 0 && (
+                            <span className="text-[10px] text-gray-400 block">
+                              {job.first_try_solves} 1st-try
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full font-semibold ${
+                              job.retries_used === 0
+                                ? "bg-emerald-50 text-emerald-700"
+                                : "bg-amber-50 text-amber-700 border border-amber-200"
+                            }`}
+                          >
+                            {job.retries_used}
+                          </span>
+                          {job.avg_attempts_per_solve !== null && job.avg_attempts_per_solve !== undefined && (
+                            <span className="text-[10px] text-gray-400 block mt-0.5">
+                              {job.avg_attempts_per_solve} tries/solve
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono">
+                          <span
+                            className={
+                              job.total_refreshes > 0
+                                ? "font-semibold text-blue-600"
+                                : "text-gray-400"
+                            }
+                          >
+                            {job.total_refreshes}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 min-w-[140px]">
+                          {accuracy !== null && accuracy !== undefined ? (
+                            <div>
+                              <div className="flex items-center justify-between mb-1">
+                                <span
+                                  className={`font-mono font-bold ${
+                                    accuracy >= 75
+                                      ? "text-emerald-700"
+                                      : accuracy >= 50
+                                      ? "text-teal-700"
+                                      : "text-amber-700"
+                                  }`}
+                                >
+                                  {accuracy}%
+                                </span>
+                                <span className="text-[10px] text-gray-400 font-mono">
+                                  {job.total_accepted}/{job.total_attempts}
+                                </span>
+                              </div>
+                              <div className="w-full h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    accuracy >= 75
+                                      ? "bg-emerald-500"
+                                      : accuracy >= 50
+                                      ? "bg-teal-500"
+                                      : "bg-amber-500"
+                                  }`}
+                                  style={{ width: `${Math.min(100, Math.max(0, accuracy))}%` }}
+                                />
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-gray-400 font-mono">—</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono font-semibold">
+                          {job.solve_rate_percent !== null && job.solve_rate_percent !== undefined ? (
+                            <span
+                              className={
+                                job.solve_rate_percent === 100
+                                  ? "text-emerald-600"
+                                  : "text-amber-600"
+                              }
+                            >
+                              {job.solve_rate_percent}%
+                            </span>
+                          ) : (
+                            <span className="text-gray-400">—</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4">
+                          {job.verification_status === "VERIFIED_FIRST_TRY" ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {job.verification_label}
+                            </span>
+                          ) : job.verification_status === "VERIFIED_WITH_RETRIES" ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold bg-teal-50 text-teal-700 border border-teal-200">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {job.verification_label}
+                            </span>
+                          ) : job.verification_status === "PARTIAL_BLOCKED" ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                              <AlertTriangle className="w-3.5 h-3.5" />
+                              {job.verification_label}
+                            </span>
+                          ) : job.verification_status === "NO_CAPTCHA_NEEDED" ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium bg-gray-100 text-gray-600">
+                              {job.verification_label}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold bg-red-50 text-red-700 border border-red-200">
+                              <XCircle className="w-3.5 h-3.5" />
+                              {job.verification_label}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-center">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedJobId(isExpanded ? null : job.job_id);
+                              setAttemptFilter("all");
+                            }}
+                            className="px-2 py-1 text-[11px] font-medium text-teal-700 bg-teal-50 hover:bg-teal-100 rounded border border-teal-200 transition-colors"
+                          >
+                            {isExpanded ? "Hide" : `View (${job.attempts?.length ?? 0})`}
+                          </button>
+                        </td>
+                      </tr>
+
+                      {isExpanded && (
+                        <tr className="bg-gray-50/70">
+                          <td colSpan={10} className="p-4 border-t border-gray-200">
+                            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
+                              <div className="text-xs font-semibold text-gray-800">
+                                OCR Attempt-by-Attempt Verification for{" "}
+                                <span className="font-mono text-teal-700">{job.job_id}</span> ({job.district_name})
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {(["all", "correct", "incorrect"] as const).map((tab) => (
+                                  <button
+                                    key={tab}
+                                    type="button"
+                                    onClick={() => setAttemptFilter(tab)}
+                                    className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+                                      attemptFilter === tab
+                                        ? "bg-gray-900 text-white"
+                                        : "bg-white border border-gray-200 text-gray-600 hover:bg-gray-100"
+                                    }`}
+                                  >
+                                    {tab === "all"
+                                      ? `All (${job.attempts?.length ?? 0})`
+                                      : tab === "correct"
+                                      ? `Correct (${job.total_accepted})`
+                                      : `Incorrect / Retry (${job.total_rejected})`}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            {filteredAttempts.length > 0 ? (
+                              <div className="max-h-64 overflow-y-auto rounded-lg border border-gray-200 bg-white divide-y divide-gray-100">
+                                {filteredAttempts.map((att, idx) => (
+                                  <div
+                                    key={att.id}
+                                    className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs hover:bg-gray-50"
+                                  >
+                                    <div className="flex items-center gap-2.5">
+                                      <span className="text-[11px] font-mono text-gray-400 w-7">
+                                        #{filteredAttempts.length - idx}
+                                      </span>
+                                      <span className="font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200 tracking-wider">
+                                        {att.ocr_text || "—"}
+                                      </span>
+                                      <span className="text-[11px] font-mono text-gray-500">
+                                        Attempt {att.attempt_no ?? "?"}
+                                      </span>
+                                      {att.is_retry && (
+                                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                                          RETRY
+                                        </span>
+                                      )}
+                                      <span className="text-[10px] font-mono text-gray-400">
+                                        {att.thread}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                      <span className="text-[11px] font-mono text-gray-400">
+                                        {att.timestamp ? new Date(att.timestamp).toLocaleTimeString() : "—"}
+                                      </span>
+                                      {att.is_correct === true ? (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                          <Check className="w-3 h-3" />
+                                          Correct
+                                        </span>
+                                      ) : att.is_correct === false ? (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-red-50 text-red-700 border border-red-200">
+                                          <XCircle className="w-3 h-3" />
+                                          {att.verdict || "Incorrect"}
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-gray-100 text-gray-600">
+                                          {att.verdict || "Unresolved"}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-xs text-gray-500 italic">
+                                No matching CAPTCHA attempts recorded for this filter.
+                              </p>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="p-8 text-center text-xs text-gray-500">
+            No scraping jobs recorded yet. Launch a job from{" "}
+            <a href="/scraper" className="text-blue-600 hover:underline">
+              Scraper Control
+            </a>{" "}
+            to analyze per-job CAPTCHA retries and accuracy.
+          </div>
+        )}
       </div>
 
       {/* Solver Lifecycle & How It Works */}
@@ -404,7 +770,7 @@ export default function CaptchaHealthPage() {
           <div className="p-3 bg-gray-50 rounded-lg border border-gray-100">
             <span className="font-semibold text-gray-900 block mb-1">4. Auto-Retry & Recovery</span>
             <p className="text-gray-600">
-              Detects "Invalid Captcha" modal, automatically dismisses popup, refreshes canvas up to 3 bounded rounds to prevent blocking.
+              Detects "Invalid Captcha" modal, automatically dismisses popup, retries up to 3 OCR attempts per round, and refreshes the canvas on round failure.
             </p>
           </div>
         </div>

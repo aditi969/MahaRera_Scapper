@@ -73,21 +73,21 @@ class ScraperConfig:
     headless: bool = True
 
     standard_columns: List[str] = field(default_factory=lambda: [
-        "Registration Number", "Date of Registration", "Rera ID", "Project Location",
-        "Project Type", "Project Name", "survey_no",
-        "Permissible Builtup Area", "Sanctioned Builtup Area", "Total Land Area",
-        "Aggregate area", "Land Area for Project Applied for this Registration",
-        "Project proposed completion date original", "Project proposed completion date revised",
-        "Longitude", "Latitude", "Are there any Investor other than the Promoter in the Project",
-        "State_UT", "District", "Taluka", "Village", "Pin_Code",
-        "Boundaries_East", "Boundaries_West", "Boundaries_South",
-        "Boundaries_North", "Boundaries_North_part2",
-        "Promoter_Details", "Promoter_Details_part2", "Promoter_Details_part3", "Promoter_Details_part4", "Promoter_Details_part5",
+        "registration_number", "date_of_registration", "rera_id", "project_location",
+        "project_type", "project_name", "survey_no",
+        "permissible_builtup_area", "sanctioned_builtup_area", "total_land_area",
+        "aggregate_area", "land_area_applied",
+        "project_completion_date_original", "project_completion_date_revised",
+        "longitude", "latitude", "has_investors",
+        "state_ut", "district", "project_district", "taluka", "village",
+        "address", "street_name", "pin_code",
+        "boundaries_east", "boundaries_west", "boundaries_south",
+        "boundaries_north", "boundaries_north_part2",
+        "promoter_details", "promoter_details_part2", "promoter_details_part3", "promoter_details_part4", "promoter_details_part5",
         "bhk_details", "bhk_details_part2", "bhk_details_part3", "bhk_details_part4", "bhk_details_part5",
-        "building_details", "Summary_of_Apartments/Units",
-        "past_experience_info", "Litigations related to the project ?",
-        "All_Parking_Details", "Bank Name", "IFSC Code", "Bank Address", "ProjectStatus",
-        "Locality", "Organization", "Last_Modified",
-        "Commencing From", "Leftmost Date", "Ending With"
+        "building_details", "summary_of_apartments",
+        "past_experience_info", "litigations",
+        "all_parking_details", "bank_name", "ifsc_code", "bank_address", "project_status",
+        "locality", "organization", "last_modified",
+        "commencing_from", "leftmost_date", "ending_with", "cert_date_source"
     ])
-

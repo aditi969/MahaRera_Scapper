@@ -61,12 +61,12 @@ class CsvWriter:
         split_df = self.split_all_large_columns(df, limit=limit)
 
         rera_id = None
-        for id_c in ["Registration Number", "Rera ID", "rera_id"]:
+        for id_c in ["rera_id", "registration_number", "Registration Number", "Rera ID"]:
             if id_c in split_df.columns and len(split_df[id_c]) > 0:
                 rera_id = str(split_df[id_c].iloc[0]).strip()
                 break
 
-        EXCLUDE_INTERNAL_METADATA = {"source_url", "cert_extraction_status", "Cert_Date_Source"}
+        EXCLUDE_INTERNAL_METADATA = {"source_url", "cert_extraction_status", "cert_date_source", "Cert_Date_Source"}
 
         if not os.path.exists(output_csv_path):
             initial_cols = list(self.config.standard_columns)
@@ -116,7 +116,7 @@ class CsvWriter:
         matched_id_col = None
         if rera_id:
             rera_id_clean = str(rera_id).strip().upper()
-            for id_c in ["Registration Number", "Rera ID", "rera_id", "Registration_Number", "Rera_ID"]:
+            for id_c in ["rera_id", "registration_number", "Registration Number", "Rera ID", "Registration_Number", "Rera_ID"]:
                 if id_c in full_df.columns:
                     matches = full_df.index[full_df[id_c].astype(str).str.strip().str.upper() == rera_id_clean].tolist()
                     if matches:
@@ -141,7 +141,7 @@ class CsvWriter:
             full_df.to_csv(output_csv_path, index=False, encoding="utf-8")
         else:
             combined = pd.concat([full_df, row_formatted], ignore_index=True)
-            for id_c in ["Registration Number", "Rera ID", "rera_id"]:
+            for id_c in ["rera_id", "registration_number", "Registration Number", "Rera ID"]:
                 if id_c in combined.columns:
                     combined = combined.drop_duplicates(subset=[id_c], keep="last")
                     break

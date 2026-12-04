@@ -48,6 +48,7 @@ import {
   clearScrapeJobs,
   deleteScrapeJob,
   fetchJobScrapedData,
+  fetchJobCsvContent,
   fetchProject,
 } from "../../lib/api";
 import {
@@ -148,6 +149,25 @@ export default function ScraperControlPage() {
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewData, setPreviewData] = useState<ScrapePreviewResponse | null>(null);
+
+  // CSV Popup Viewer Modal States
+  const [csvModalJob, setCsvModalJob] = useState<ScrapeJobItem | null>(null);
+  const [csvModalLoading, setCsvModalLoading] = useState(false);
+  const [csvModalError, setCsvModalError] = useState<string | null>(null);
+  const [csvModalData, setCsvModalData] = useState<{
+    filename: string;
+    rawText: string;
+    headers: string[];
+    rows: string[][];
+  } | null>(null);
+  const [csvSearchQuery, setCsvSearchQuery] = useState("");
+  const [csvViewMode, setCsvViewMode] = useState<"table" | "raw">("table");
+  const [selectedCsvCell, setSelectedCsvCell] = useState<{
+    rowIdx: number;
+    header: string;
+    value: string;
+  } | null>(null);
+  const [csvCopied, setCsvCopied] = useState(false);
 
   // Scraped Data & Live Telemetry States
   const [jobProjectsData, setJobProjectsData] = useState<JobScrapedDataResponse | null>(null);
@@ -406,6 +426,37 @@ export default function ScraperControlPage() {
     setEndPage(2);
     setSmartDateCheck(true);
   };
+
+  const handleOpenCsvModal = async (job: ScrapeJobItem) => {
+    setCsvModalJob(job);
+    setCsvModalLoading(true);
+    setCsvModalError(null);
+    setCsvModalData(null);
+    setCsvSearchQuery("");
+    setCsvViewMode("table");
+    setSelectedCsvCell(null);
+    setActiveJob(job);
+    loadLogs(job.job_id);
+    loadJobProjects(job.job_id);
+    try {
+      const data = await fetchJobCsvContent(job.job_id);
+      setCsvModalData(data);
+    } catch (err: any) {
+      setCsvModalError(err?.message || "Failed to load CSV file.");
+    } finally {
+      setCsvModalLoading(false);
+    }
+  };
+
+  const filteredCsvRows = useMemo(() => {
+    if (!csvModalData) return [];
+    const q = csvSearchQuery.trim().toLowerCase();
+    const indexed = csvModalData.rows.map((row, idx) => ({ row, idx }));
+    if (!q) return indexed;
+    return indexed.filter(({ row }) =>
+      row.some((cell) => cell.toLowerCase().includes(q))
+    );
+  }, [csvModalData, csvSearchQuery]);
 
   const handlePreview = async () => {
     setPreviewLoading(true);
@@ -1834,15 +1885,9 @@ export default function ScraperControlPage() {
                             {isSelected ? "Viewing" : "Select"}
                           </button>
                           <button
-                            onClick={() => {
-                              setActiveJob(job);
-                              loadLogs(job.job_id);
-                              loadJobProjects(job.job_id);
-                              setActiveViewTab("projects");
-                              window.scrollTo({ top: 350, behavior: "smooth" });
-                            }}
+                            onClick={() => handleOpenCsvModal(job)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition shadow-2xs cursor-pointer"
-                            title="View extracted projects data for this job"
+                            title="View CSV file contents in a popup"
                           >
                             <Database size={11} />
                             <span>
@@ -1880,6 +1925,250 @@ export default function ScraperControlPage() {
           </table>
         </div>
       </div>
+
+      {/* ======================================================== */}
+      {/* CSV FILE VIEWER POPUP MODAL                              */}
+      {/* ======================================================== */}
+      {csvModalJob && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-2xs p-4"
+          onClick={() => setCsvModalJob(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-gray-200 shadow-2xl max-w-6xl w-full h-[88vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="p-4 border-b border-gray-200 flex items-center justify-between gap-4 bg-gradient-to-r from-gray-50 to-emerald-50/40">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <FileSpreadsheet size={18} className="text-emerald-600 shrink-0" />
+                  <h3 className="font-bold text-gray-900 text-sm">CSV File Viewer</h3>
+                  <span className="font-mono text-[11px] bg-blue-100 text-blue-800 px-2 py-0.5 rounded border border-blue-200 font-semibold">
+                    {csvModalJob.job_id}
+                  </span>
+                  <span className="text-[11px] bg-white text-gray-700 px-2 py-0.5 rounded border border-gray-200 font-medium">
+                    {csvModalJob.district_name || "All Districts"}
+                  </span>
+                  {csvModalData && (
+                    <span className="font-mono text-[11px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 truncate max-w-[280px]" title={csvModalData.filename}>
+                      {csvModalData.filename}
+                    </span>
+                  )}
+                </div>
+                {csvModalData && (
+                  <p className="text-[11px] text-gray-500 mt-1">
+                    Showing <strong className="text-gray-800">{filteredCsvRows.length}</strong> of{" "}
+                    <strong className="text-gray-800">{csvModalData.rows.length}</strong> rows &middot;{" "}
+                    <strong className="text-gray-800">{csvModalData.headers.length}</strong> columns
+                    {csvViewMode === "table" && " · Click any cell to inspect full value"}
+                  </p>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setCsvModalJob(null)}
+                className="text-gray-400 hover:text-gray-700 p-1.5 rounded-lg hover:bg-gray-100 transition cursor-pointer shrink-0"
+                title="Close CSV viewer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Toolbar */}
+            <div className="px-4 py-2.5 border-b border-gray-200 bg-gray-50/70 flex flex-wrap items-center justify-between gap-2">
+              <div className="relative flex-1 min-w-[220px] max-w-md">
+                <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
+                <input
+                  type="text"
+                  value={csvSearchQuery}
+                  onChange={(e) => setCsvSearchQuery(e.target.value)}
+                  placeholder="Filter rows by RERA ID, name, address, district..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-lg border border-gray-300 bg-white p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setCsvViewMode("table")}
+                    className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
+                      csvViewMode === "table"
+                        ? "bg-blue-600 text-white"
+                        : "text-gray-600 hover:text-gray-900"
+                    }`}
+                  >
+                    Table View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCsvViewMode("raw")}
+                    className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
+                      csvViewMode === "raw"
+                        ? "bg-blue-600 text-white"
+                        : "text-gray-600 hover:text-gray-900"
+                    }`}
+                  >
+                    Raw CSV
+                  </button>
+                </div>
+
+                {csvModalData && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(csvModalData.rawText);
+                      setCsvCopied(true);
+                      setTimeout(() => setCsvCopied(false), 2000);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white hover:bg-gray-100 text-gray-700 border border-gray-300 rounded-lg transition cursor-pointer"
+                  >
+                    {csvCopied ? (
+                      <>
+                        <Check size={12} className="text-emerald-600" />
+                        <span className="text-emerald-700">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy size={12} />
+                        <span>Copy CSV</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                <a
+                  href={`http://127.0.0.1:8000/api/scraper/jobs/${csvModalJob.job_id}/export?format=csv`}
+                  download
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition"
+                >
+                  <Download size={12} /> Download CSV
+                </a>
+              </div>
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 overflow-auto bg-white">
+              {csvModalLoading ? (
+                <div className="h-full flex flex-col items-center justify-center text-gray-500 text-xs gap-2">
+                  <RefreshCw size={22} className="animate-spin text-blue-600" />
+                  <span>Loading CSV file...</span>
+                </div>
+              ) : csvModalError ? (
+                <div className="h-full flex flex-col items-center justify-center text-rose-600 text-xs gap-2 p-6 text-center">
+                  <AlertCircle size={22} />
+                  <span className="font-semibold">Could not load CSV file</span>
+                  <span className="text-gray-500 max-w-md">{csvModalError}</span>
+                </div>
+              ) : !csvModalData || csvModalData.headers.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-gray-400 text-xs gap-2 p-6">
+                  <FileSpreadsheet size={24} />
+                  <span>No CSV rows available for this job yet.</span>
+                </div>
+              ) : csvViewMode === "raw" ? (
+                <pre className="p-4 text-[11px] font-mono text-gray-800 whitespace-pre leading-relaxed">
+                  {csvModalData.rawText}
+                </pre>
+              ) : (
+                <table className="min-w-full border-collapse text-left text-[11px]">
+                  <thead className="sticky top-0 z-10 bg-gray-100 border-b border-gray-300 shadow-2xs">
+                    <tr>
+                      <th className="py-2 px-2.5 font-mono text-[10px] font-bold text-gray-500 border-r border-gray-200 bg-gray-100 sticky left-0 z-20">
+                        #
+                      </th>
+                      {csvModalData.headers.map((header, hIdx) => (
+                        <th
+                          key={hIdx}
+                          className="py-2 px-3 font-mono font-semibold text-gray-700 whitespace-nowrap border-r border-gray-200"
+                        >
+                          {header}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-200">
+                    {filteredCsvRows.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={csvModalData.headers.length + 1}
+                          className="py-10 text-center text-gray-400 text-xs"
+                        >
+                          No rows match &quot;{csvSearchQuery}&quot;.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredCsvRows.map(({ row, idx }) => (
+                        <tr key={idx} className="hover:bg-blue-50/40">
+                          <td className="py-1.5 px-2.5 font-mono text-[10px] text-gray-500 border-r border-gray-200 bg-gray-50 sticky left-0">
+                            {idx + 1}
+                          </td>
+                          {csvModalData.headers.map((header, cIdx) => {
+                            const val = row[cIdx] ?? "";
+                            const isCellSelected =
+                              selectedCsvCell?.rowIdx === idx &&
+                              selectedCsvCell?.header === header;
+                            return (
+                              <td
+                                key={cIdx}
+                                onClick={() =>
+                                  setSelectedCsvCell({ rowIdx: idx, header, value: val })
+                                }
+                                title={val}
+                                className={`py-1.5 px-3 border-r border-gray-100 max-w-[260px] truncate cursor-pointer font-mono ${
+                                  isCellSelected
+                                    ? "bg-blue-100 text-blue-950 font-semibold"
+                                    : "text-gray-800"
+                                }`}
+                              >
+                                {val || <span className="text-gray-300">—</span>}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {/* Selected Cell Full-Value Inspector */}
+            {selectedCsvCell && csvViewMode === "table" && (
+              <div className="px-4 py-2.5 border-t border-gray-200 bg-blue-50/50 text-xs flex items-start justify-between gap-3 max-h-36 overflow-y-auto">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[10px] font-bold text-blue-800 uppercase tracking-wide mb-1">
+                    Row {selectedCsvCell.rowIdx + 1} &middot; {selectedCsvCell.header}
+                  </div>
+                  <pre className="text-[11px] font-mono text-gray-800 whitespace-pre-wrap break-words bg-white p-2 rounded border border-blue-200">
+                    {selectedCsvCell.value || "(empty)"}
+                  </pre>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCsvCell(null)}
+                  className="text-gray-400 hover:text-gray-700 p-1 rounded cursor-pointer shrink-0"
+                  title="Close cell inspector"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+
+            {/* Footer */}
+            <div className="p-3 border-t border-gray-200 bg-gray-50 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setCsvModalJob(null)}
+                className="px-4 py-1.5 bg-gray-800 text-white font-medium rounded-lg hover:bg-gray-900 text-xs transition cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ======================================================== */}
       {/* PREVIEW MATCHING PROJECTS MODAL                          */}

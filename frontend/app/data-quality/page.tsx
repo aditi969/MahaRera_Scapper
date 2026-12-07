@@ -42,6 +42,7 @@ export default function DataQualityPage() {
       setRefreshing(true);
       setError(null);
       const res = await fetchDataQuality();
+      console.log("response of data-quality", res);
       setData(res);
     } catch (err: any) {
       setError(err?.message || "Failed to load data quality metrics");
@@ -106,10 +107,30 @@ export default function DataQualityPage() {
     ? Math.round((data.valid_rera_ids / data.total_records) * 100)
     : 100;
 
+  const EXTRACTION_LABELS: Record<string, string> = {
+    pdf_digital_text: "PDF Digital Text",
+    ocr_fallback: "OCR Fallback",
+    hybrid_pdf_ocr: "PDF Text + OCR",
+    dates_extracted: "Dates Extracted (Untracked)",
+    failed: "Extraction Failed",
+    not_attempted: "Not Attempted",
+  };
+
   const extractionChartData = data.by_extraction_status.map((item) => ({
-    name: item.status.replace(/_/g, " ").toUpperCase(),
+    name:
+      EXTRACTION_LABELS[item.status] ||
+      item.status.replace(/_/g, " ").toUpperCase(),
     value: item.count,
   }));
+
+  const pdfTextCount =
+    data.pdf_text_count ??
+    (data.by_extraction_status.find((s) => s.status === "pdf_digital_text")?.count || 0);
+  const ocrFallbackCount =
+    (data.ocr_fallback_count ??
+      (data.by_extraction_status.find((s) => s.status === "ocr_fallback")?.count || 0)) +
+    (data.hybrid_pdf_ocr_count ??
+      (data.by_extraction_status.find((s) => s.status === "hybrid_pdf_ocr")?.count || 0));
 
   const fieldCompletenessData = [
     { field: "RERA Registration ID", pct: validReraPct, status: "100%" },
@@ -240,7 +261,7 @@ export default function DataQualityPage() {
           badge={{ text: coordPct >= 80 ? "Pass" : "Warn", variant: coordPct >= 80 ? "success" : "warning" }}
         />
         <StatCard
-          title="OCR / Certificate Parsed"
+          title="Certificate Dates Parsed"
           value={`${certPct}%`}
           subtitle={`${data.records_with_cert_dates} records with commencement dates`}
           icon={<FileCheck className="w-5 h-5 text-amber-600" />}
@@ -349,7 +370,15 @@ export default function DataQualityPage() {
 
           <div className="mt-3 p-3 bg-gray-50 rounded-lg border border-gray-200/60 text-xs space-y-1">
             <div className="flex justify-between text-gray-600">
-              <span>Overall OCR Success:</span>
+              <span>PDF Digital Text:</span>
+              <span className="font-semibold text-sky-700">{pdfTextCount}</span>
+            </div>
+            <div className="flex justify-between text-gray-600">
+              <span>OCR Fallback Used:</span>
+              <span className="font-semibold text-emerald-700">{ocrFallbackCount}</span>
+            </div>
+            <div className="flex justify-between text-gray-600">
+              <span>Certificate Extraction Rate:</span>
               <span className="font-semibold text-gray-800">{certPct}%</span>
             </div>
             <div className="flex justify-between text-gray-600">

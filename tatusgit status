@@ -1,0 +1,26 @@
+ RERA_Scrapping_fixed_v4_2.ipynb                    | 3170 [32m++++++++++++++++++++[m
+ backend/app/api/routes/scraper.py                  |   44 [32m+[m[31m-[m
+ backend/app/models/models.py                       |    2 [32m+[m
+ backend/app/processing/validator.py                |   84 [32m+[m[31m-[m
+ backend/app/schemas/project.py                     |    4 [32m+[m
+ backend/app/services/captcha_health_service.py     |  394 [32m++[m[31m-[m
+ backend/app/services/scraper_runner.py             |   99 [32m+[m[31m-[m
+ backend/app/services/scraper_service.py            |   34 [32m+[m[31m-[m
+ .../versions/002_add_address_street_name.py        |   25 [32m+[m
+ backend/import_csv.py                              |   31 [32m+[m[31m-[m
+ backend/scraper/core/building_analyzer.py          |   16 [32m+[m[31m-[m
+ backend/scraper/core/certificate.py                |  130 [32m+[m[31m-[m
+ backend/scraper/core/checkpoint.py                 |   10 [32m+[m[31m-[m
+ backend/scraper/core/config.py                     |   34 [32m+[m[31m-[m
+ backend/scraper/core/csv_writer.py                 |    8 [32m+[m[31m-[m
+ backend/scraper/core/extractor.py                  |  499 [32m++[m[31m-[m
+ backend/scraper/core/navigation.py                 |  550 [32m+++[m[31m-[m
+ backend/scraper/core/sql_exporter.py               |   84 [32m+[m[31m-[m
+ backend/scraper/core/worker.py                     |   30 [32m+[m[31m-[m
+ backend/tests/test_api.py                          |   30 [32m+[m[31m-[m
+ frontend/app/captcha/page.tsx                      |  404 [32m++[m[31m-[m
+ frontend/app/projects/[reraId]/page.tsx            |   28 [32m+[m[31m-[m
+ frontend/app/scraper/page.tsx                      |  305 [32m+[m[31m-[m
+ frontend/lib/api.ts                                |   84 [32m+[m
+ frontend/types/index.ts                            |   54 [32m+[m
+ 25 files changed, 5483 insertions(+), 670 deletions(-)

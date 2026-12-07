@@ -34,9 +34,10 @@ A high-performance, enterprise-grade data intelligence platform designed to syst
 ### Key Capabilities
 - **Searchable Project Explorer**: Real-time debounced query search across project names, promoter identities, and RERA IDs (`P520...`) with district, status, and typology filtering.
 - **Project Deep-Dive Profiles**: Comprehensive 360° dossiers displaying building footprints, apartment inventories, bank escrow accounts, and parsed certificate commencement/completion timelines.
-- **Geographic Map Visualization**: Full Maharashtra interactive Leaflet map rendering validated geographic coordinates with custom status-coded cluster pins.
+- **Geographic Map Visualization**: Full Maharashtra interactive Leaflet map plots representative district locations using the MahaRERA district field, aggregates projects by district, and links to individual project profiles.
 - **Interactive Recharts Analytics**: Dynamic charts computing real-time distributions, project type allocations, registration velocity timelines, and revised completion dates.
-- **Scraper Control Center & Live Telemetry**: Complete orchestration console allowing users to select districts, page boundaries, worker concurrency, and monitor execution progress via real-time WebSockets (`/ws/scraper`).
+- **Scraper Control Center & Live Telemetry**: Complete orchestration console allowing users to select districts, page boundaries, worker concurrency, and monitor actual execution timestamps, page progress, and unique projects extracted one by one via real-time WebSockets (`/ws/scraper`). Retries do not inflate successful counts, and project completion dates remain sourced from MahaRERA data.
+- **Website Availability Monitoring**: Live MahaRERA portal checks distinguish outages from access blocks/CAPTCHAs, persist check history, and create deduplicated incident and recovery notifications.
 - **Data Quality & Schema Integrity Audits**: Automated field-level completeness audits, certificate OCR extraction benchmarks, and boundary checks.
 - **System Health Diagnostics**: Live polling telemetry monitoring API latencies, database connectivity, and engine states.
 
@@ -137,6 +138,8 @@ python run_backend.py
 ```
 - API Docs: `http://127.0.0.1:8000/docs`
 - Health check: `http://127.0.0.1:8000/api/health`
+- MahaRERA website health: `GET http://127.0.0.1:8000/api/health/website`
+- Immediate website check: `POST http://127.0.0.1:8000/api/health/website/check`
 
 #### Terminal 2 — Frontend UI (Next.js)
 ```bash
@@ -200,9 +203,9 @@ You have two ways to execute scraping jobs:
 
 ### Method A: Interactive Web UI (Recommended)
 1. Navigate to `http://localhost:3000/scraper`.
-2. Select your target district (e.g., *Raigarh (520)*), page boundaries (e.g. Page 1 to Page 1), concurrency, and headless mode.
+2. Select your target district (e.g., *Raigarh (520)*), page boundaries (e.g. Page 1 to Page 1), concurrency (1, 2, or 4 workers), and headless mode.
 3. Click **"Launch Scraper Job"**.
-4. Watch real-time task logs, active status indicators, and extracted counts streamed live via WebSockets.
+4. Watch real-time task logs, page-level progress, and the unique extracted-project count and rows streamed as each project is persisted via WebSockets.
 
 ### Method B: Headless Standalone CLI
 Run the command-line utility for manual, automated, or cron-triggered scraping:
@@ -249,13 +252,12 @@ This software processes publicly accessible regulatory information under MahaRER
 
 
 Backend:
-
-cd "D:\Rera Web App\scarpping\scarpping"
-.\run_backend.bat
-
+cd "D:\Rera Web App\maharera_backend\Maharera_backend\backend"
+python run_backend.py
 
 Frontend:
 
-cd "D:\Rera Web App\scarpping\scarpping"
-.\run_frontend.bat
+cd "D:\Rera Web App\maharera frontend\frontend"
+npm run dev
+
 

@@ -644,7 +644,7 @@ export default function ScraperControlPage() {
       list = list.filter((p) => {
         const st = (p.decision_status || "").toUpperCase();
         if (projectStatusFilter === "SCRAPED") {
-          return st === "NEW" || st === "SCRAPED_OK" || st === "UPDATED_RESCRAPPED";
+          return st === "NEW" || st === "SCRAPED_OK" || st === "UPDATED_RESCRAPED" || st === "UPDATED_RESCRAPPED";
         }
         if (projectStatusFilter === "SKIPPED") {
           return st === "UNCHANGED_SKIPPED" || st === "SKIPPED";
@@ -668,6 +668,8 @@ export default function ScraperControlPage() {
         p.action === "Scraped & Committed" ||
         p.decision_status === "NEW" ||
         p.decision_status === "UPDATED" ||
+        p.decision_status === "UPDATED_RESCRAPED" ||
+        p.decision_status === "UPDATED_RESCRAPPED" ||
         p.decision_status === "SCRAPED_OK"
     ).length;
   }, [displayProjects]);
@@ -1489,7 +1491,8 @@ export default function ScraperControlPage() {
                               {displayProjects.map((item, idx) => {
                                 const isSkipped =
                                   item.decision_status === "UNCHANGED_SKIPPED" || item.decision_status === "SKIPPED";
-                                const isUpdated = item.decision_status === "UPDATED_RESCRAPPED";
+                                const isUpdated =
+                                  item.decision_status === "UPDATED_RESCRAPED" || item.decision_status === "UPDATED_RESCRAPPED";
                                 const isFailed = item.decision_status === "FAILED";
 
                                 return (

@@ -141,6 +141,10 @@ export interface DataQualityMetrics {
   validation_fail_count: number;
   completeness_score: number;
   by_extraction_status: { status: string; count: number }[];
+  pdf_text_count?: number;
+  ocr_fallback_count?: number;
+  hybrid_pdf_ocr_count?: number;
+  cert_failed_count?: number;
 }
 
 export interface ScrapeJobSummary {

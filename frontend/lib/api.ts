@@ -3,6 +3,7 @@ import {
   DataQualityMetrics,
   DistrictStat,
   MapProject,
+  MapLocationsResponse,
   OverviewKPIs,
   ProjectDetail,
   ProjectListResponse,
@@ -14,6 +15,7 @@ import {
   StartScrapeRequest,
   StatusStat,
   TrendPoint,
+  WebsiteHealthData,
 } from "../types";
 
 function getApiBase(): string {
@@ -74,6 +76,88 @@ export async function fetchProjects(params: {
   return request<ProjectListResponse>(`/api/projects?${query.toString()}`);
 }
 
+export async function fetchProcessedProjects(params: {
+  page?: number;
+  pageSize?: number;
+  search?: string;
+  district?: string;
+  status?: string;
+  projectType?: string;
+}): Promise<ProjectListResponse & { columns?: string[]; data: Array<Record<string, any>> }> {
+  const query = new URLSearchParams();
+  if (params.page) query.set("page", params.page.toString());
+  if (params.pageSize) query.set("page_size", params.pageSize.toString());
+  if (params.search) query.set("search", params.search);
+  if (params.district) query.set("district", params.district);
+  if (params.status) query.set("status", params.status);
+  if (params.projectType) query.set("project_type", params.projectType);
+
+  return request<ProjectListResponse & { columns?: string[]; data: Array<Record<string, any>> }>(
+    `/api/projects/raw?${query.toString()}`
+  );
+}
+
+export async function fetchRawProjectFilters(): Promise<{
+  total: number;
+  columns: string[];
+  districts: Array<{ district: string; count: number }>;
+  statuses: Array<{ status: string; count: number }>;
+}> {
+  return request("/api/projects/raw/filters");
+}
+
+export async function downloadExportFile(
+  endpoint: string,
+  fallbackFilename: string
+): Promise<{ filename: string; exportedCount: number | null; columnCount: number | null }> {
+  const url = endpoint.startsWith("http") ? endpoint : `${getApiBase()}${endpoint}`;
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    let message = `Export failed (${res.status} ${res.statusText})`;
+    try {
+      const rawText = await res.text();
+      if (rawText) {
+        try {
+          const parsed = JSON.parse(rawText);
+          message = parsed?.detail ? String(parsed.detail) : rawText;
+        } catch {
+          message = rawText;
+        }
+      }
+    } catch {
+      // keep default message
+    }
+    throw new Error(message);
+  }
+
+  const disposition = res.headers.get("content-disposition") || "";
+  const match = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+  const filename = match?.[1] ? decodeURIComponent(match[1]) : fallbackFilename;
+  const countHeader = res.headers.get("x-exported-count");
+  const colHeader = res.headers.get("x-column-count");
+  const exportedCount = countHeader !== null ? Number(countHeader) : null;
+  const columnCount = colHeader !== null ? Number(colHeader) : null;
+
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+
+  return {
+    filename,
+    exportedCount: Number.isFinite(exportedCount) ? exportedCount : null,
+    columnCount: Number.isFinite(columnCount) ? columnCount : null,
+  };
+}
+
 export async function fetchProject(reraId: string): Promise<ProjectDetail> {
   return request<ProjectDetail>(`/api/projects/${encodeURIComponent(reraId)}`);
 }
@@ -82,13 +166,41 @@ export async function fetchMapLocations(params?: {
   district?: string;
   status?: string;
   projectType?: string;
-}): Promise<MapProject[]> {
+}): Promise<MapLocationsResponse> {
   const query = new URLSearchParams();
   if (params?.district) query.set("district", params.district);
   if (params?.status) query.set("status", params.status);
   if (params?.projectType) query.set("project_type", params.projectType);
 
-  return request<MapProject[]>(`/api/projects/locations?${query.toString()}`);
+  const raw = await request<MapLocationsResponse | MapProject[]>(
+    `/api/projects/locations?${query.toString()}`
+  );
+
+  if (Array.isArray(raw)) {
+    const plotted = raw.filter(
+      (p) =>
+        typeof p.latitude === "number" &&
+        Number.isFinite(p.latitude) &&
+        typeof p.longitude === "number" &&
+        Number.isFinite(p.longitude)
+    ).length;
+    return {
+      projects: raw,
+      total_projects: raw.length,
+      matching_projects: raw.length,
+      plotted_projects: plotted,
+      without_valid_coordinates: raw.length - plotted,
+    };
+  }
+
+  const projects = Array.isArray(raw?.projects) ? raw.projects : [];
+  return {
+    projects,
+    total_projects: raw?.total_projects ?? projects.length,
+    matching_projects: raw?.matching_projects ?? projects.length,
+    plotted_projects: raw?.plotted_projects ?? projects.length,
+    without_valid_coordinates: raw?.without_valid_coordinates ?? 0,
+  };
 }
 
 export async function fetchOverview(): Promise<OverviewKPIs> {
@@ -107,12 +219,34 @@ export async function fetchProjectTypes(): Promise<ProjectTypeStat[]> {
   return request<ProjectTypeStat[]>("/api/analytics/project-types");
 }
 
-export async function fetchRegistrationTrend(): Promise<TrendPoint[]> {
-  return request<TrendPoint[]>("/api/analytics/registration-trend");
+export async function fetchRegistrationTrend(params?: {
+  district?: string;
+  status?: string;
+  granularity?: "month" | "year";
+}): Promise<TrendPoint[]> {
+  const query = new URLSearchParams();
+  if (params?.district) query.set("district", params.district);
+  if (params?.status) query.set("status", params.status);
+  if (params?.granularity) query.set("granularity", params.granularity);
+  const qs = query.toString();
+  return request<TrendPoint[]>(`/api/analytics/registration-trend${qs ? `?${qs}` : ""}`);
 }
 
 export async function fetchCompletionTrend(): Promise<CompletionPoint[]> {
   return request<CompletionPoint[]>("/api/analytics/completion-trend");
+}
+
+export interface DistrictScrapeTimeStat {
+  district: string;
+  total_seconds: number;
+  total_minutes: number;
+  jobs_count: number;
+  projects_extracted: number;
+  avg_seconds_per_project: number | null;
+}
+
+export async function fetchDistrictScrapeTime(): Promise<DistrictScrapeTimeStat[]> {
+  return request<DistrictScrapeTimeStat[]>("/api/analytics/district-scrape-time");
 }
 
 export async function fetchDataQuality(): Promise<DataQualityMetrics> {
@@ -153,6 +287,12 @@ export async function retryScrapeJob(jobId: string): Promise<ScrapeJobItem> {
   });
 }
 
+export async function resumeScrapeJob(jobId: string): Promise<ScrapeJobItem> {
+  return request<ScrapeJobItem>(`/api/scraper/resume/${jobId}`, {
+    method: "POST",
+  });
+}
+
 export async function clearScrapeJobs(): Promise<{ message: string; cleared_count: number }> {
   return request<{ message: string; cleared_count: number }>("/api/scraper/jobs", {
     method: "DELETE",
@@ -183,6 +323,14 @@ export async function fetchHealth(): Promise<{
   timestamp: string;
 }> {
   return request("/api/health");
+}
+
+export async function fetchWebsiteHealth(maxAgeSeconds: number = 30): Promise<WebsiteHealthData> {
+  return request<WebsiteHealthData>(`/api/health/website?max_age_seconds=${maxAgeSeconds}`);
+}
+
+export async function checkWebsiteStatusNow(): Promise<WebsiteHealthData> {
+  return request<WebsiteHealthData>("/api/health/website/check", { method: "POST" });
 }
 
 export async function fetchCaptchaHealth(runTest: boolean = true): Promise<import("../types").CaptchaHealthData> {
@@ -281,7 +429,7 @@ export async function fetchJobCsvContent(jobId: string): Promise<{
 
   const disposition = res.headers.get("content-disposition") || "";
   const match = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
-  const filename = match?.[1] ? decodeURIComponent(match[1]) : `MahaRERA_${jobId}.csv`;
+  const filename = match?.[1] ? decodeURIComponent(match[1]) : `MahaRERA_${jobId}_projects.csv`;
 
   const rawText = await res.text();
   const { headers, rows } = parseCsvText(rawText);

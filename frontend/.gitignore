@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Next.js generated files
+.next/
+out/
+build/
+dist/
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+
+# Python virtual environments
+env/
+venv/
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# TypeScript / build cache
+*.tsbuildinfo
+
+# Logs and temporary files
+*.log
+coverage/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

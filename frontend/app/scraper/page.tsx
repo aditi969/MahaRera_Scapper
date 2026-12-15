@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Play,
   Square,
@@ -34,6 +34,9 @@ import {
   Copy,
   Check,
   ExternalLink,
+  Globe2,
+  Bell,
+  ShieldAlert,
 } from "lucide-react";
 
 import { PageHeader } from "../../components/layout/PageHeader";
@@ -44,12 +47,18 @@ import {
   startScrapeJob,
   cancelScrapeJob,
   retryScrapeJob,
+  resumeScrapeJob,
   previewScrapeJob,
   clearScrapeJobs,
   deleteScrapeJob,
   fetchJobScrapedData,
   fetchJobCsvContent,
   fetchProject,
+  fetchProcessedProjects,
+  fetchRawProjectFilters,
+  downloadExportFile,
+  fetchWebsiteHealth,
+  checkWebsiteStatusNow,
 } from "../../lib/api";
 import {
   ScrapeJobItem,
@@ -59,6 +68,8 @@ import {
   StartScrapeRequest,
   ScrapedProjectItem,
   JobScrapedDataResponse,
+  ProjectListResponse,
+  WebsiteHealthData,
 } from "../../types";
 
 // Official 36 Maharashtra Districts & Codes
@@ -102,12 +113,38 @@ const MAHARASHTRA_DISTRICTS = [
   { name: "Yavatmal", code: "510" },
 ];
 
+function formatIstTimestamp(value?: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  const formatted = new Intl.DateTimeFormat("en-IN", {
+    dateStyle: "medium",
+    timeStyle: "medium",
+    timeZone: "Asia/Kolkata",
+  }).format(date);
+  return `${formatted} IST`;
+}
+
+function getScrapeStatusLabel(status?: string): string {
+  if (status === "STARTING" || status === "RUNNING") return "In Progress";
+  if (status === "COMPLETED") return "Completed";
+  if (status === "COMPLETED_WITH_ERRORS") return "Completed with errors";
+  if (status === "FAILED") return "Failed";
+  if (status === "CANCELLED") return "Cancelled";
+  if (status === "CANCELLING") return "Stopping";
+  return status || "Unknown";
+}
+
 export default function ScraperControlPage() {
   const [jobs, setJobs] = useState<ScrapeJobItem[]>([]);
   const [activeJob, setActiveJob] = useState<ScrapeJobItem | null>(null);
   const [logs, setLogs] = useState<ScrapeLogItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [websiteHealth, setWebsiteHealth] = useState<WebsiteHealthData | null>(null);
+  const [websiteHealthError, setWebsiteHealthError] = useState<string | null>(null);
+  const [checkingWebsite, setCheckingWebsite] = useState(false);
+  const healthRequestInFlight = useRef(false);
 
   // MahaRERA Search Filter State (mirrors official portal)
   const [projectType, setProjectType] = useState<"Registered Projects" | "Revoked Projects">("Registered Projects");
@@ -144,7 +181,6 @@ export default function ScraperControlPage() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showLogs, setShowLogs] = useState(true);
   const [isMaximizedLogs, setIsMaximizedLogs] = useState(false);
-  const [autoScrollLogs, setAutoScrollLogs] = useState(true);
   const [logSearchQuery, setLogSearchQuery] = useState("");
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -178,9 +214,27 @@ export default function ScraperControlPage() {
   const [projectFilterQuery, setProjectFilterQuery] = useState("");
   const [projectStatusFilter, setProjectStatusFilter] = useState<string>("ALL");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
+  const [resumingJobId, setResumingJobId] = useState<string | null>(null);
+  const [dataDistrict, setDataDistrict] = useState("");
+  const [dataStatus, setDataStatus] = useState("");
+  const [rawSearch, setRawSearch] = useState("");
+  const [rawFiltersMeta, setRawFiltersMeta] = useState<{
+    total: number;
+    columns: string[];
+    districts: Array<{ district: string; count: number }>;
+    statuses: Array<{ status: string; count: number }>;
+  } | null>(null);
+  const [districtDataPage, setDistrictDataPage] = useState(1);
+  const [districtProjects, setDistrictProjects] = useState<(ProjectListResponse & { columns?: string[]; data: Array<Record<string, any>> }) | null>(null);
+  const [districtDataLoading, setDistrictDataLoading] = useState(false);
+  const [districtDataError, setDistrictDataError] = useState<string | null>(null);
+  const [exportBusyKey, setExportBusyKey] = useState<string | null>(null);
+  const [exportFeedback, setExportFeedback] = useState<{ kind: "success" | "error"; message: string } | null>(null);
+  const [selectedRawProject, setSelectedRawProject] = useState<Record<string, any> | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
-  const logsEndRef = useRef<HTMLDivElement | null>(null);
+  const cancelRequestInFlight = useRef(false);
 
   const handleDownloadLogs = () => {
     if (!logs || logs.length === 0) return;
@@ -206,7 +260,26 @@ export default function ScraperControlPage() {
   const isRunning =
     activeJob?.status === "RUNNING" ||
     activeJob?.status === "STARTING" ||
-    jobs.some((j) => j.status === "RUNNING" || j.status === "STARTING");
+    activeJob?.status === "CANCELLING" ||
+    jobs.some((j) => ["RUNNING", "STARTING", "CANCELLING"].includes(j.status));
+
+  const loadWebsiteHealth = useCallback(async (immediate: boolean = false) => {
+    if (healthRequestInFlight.current) return;
+    healthRequestInFlight.current = true;
+    if (immediate) setCheckingWebsite(true);
+    try {
+      const data = immediate
+        ? await checkWebsiteStatusNow()
+        : await fetchWebsiteHealth(30);
+      setWebsiteHealth(data);
+      setWebsiteHealthError(null);
+    } catch (healthErr: any) {
+      setWebsiteHealthError(healthErr?.message || "Could not retrieve MahaRERA website health.");
+    } finally {
+      healthRequestInFlight.current = false;
+      if (immediate) setCheckingWebsite(false);
+    }
+  }, []);
 
   const [clearingHistory, setClearingHistory] = useState(false);
 
@@ -219,13 +292,7 @@ export default function ScraperControlPage() {
       if (data.length > 0) {
         const targetId = selectedJobId || activeJob?.job_id || data[0].job_id;
         const target = data.find((j) => j.job_id === targetId) || data[0];
-        setActiveJob((prev) => {
-          if (!prev) return target;
-          return {
-            ...target,
-            projects_extracted: Math.max(target.projects_extracted || 0, prev.projects_extracted || 0),
-          };
-        });
+        setActiveJob(target);
         loadLogs(target.job_id);
         loadJobProjects(target.job_id);
       } else {
@@ -295,7 +362,74 @@ export default function ScraperControlPage() {
 
   useEffect(() => {
     loadJobs();
+    fetchRawProjectFilters()
+      .then((meta) => setRawFiltersMeta(meta))
+      .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setDistrictDataLoading(true);
+    setDistrictDataError(null);
+    fetchProcessedProjects({
+      district: dataDistrict || undefined,
+      status: dataStatus || undefined,
+      search: rawSearch.trim() || undefined,
+      page: districtDataPage,
+      pageSize: 10,
+    })
+      .then((data) => {
+        if (!cancelled) setDistrictProjects(data);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) {
+          setDistrictDataError(err.message || "Failed to load raw project data.");
+          setDistrictProjects(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setDistrictDataLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [dataDistrict, dataStatus, rawSearch, districtDataPage]);
+
+  const handleDownloadExport = async (key: string, endpoint: string, fallbackFilename: string) => {
+    setExportBusyKey(key);
+    setExportFeedback(null);
+    try {
+      const res = await downloadExportFile(endpoint, fallbackFilename);
+      const countText = res.exportedCount !== null ? `${res.exportedCount.toLocaleString()} record(s)` : "dataset";
+      const colText = res.columnCount !== null ? `${res.columnCount} columns` : "56 columns";
+      setExportFeedback({
+        kind: "success",
+        message: `Downloaded ${countText} (${colText}) as ${res.filename}`,
+      });
+    } catch (err: any) {
+      setExportFeedback({
+        kind: "error",
+        message: err?.message || "Export failed.",
+      });
+    } finally {
+      setExportBusyKey(null);
+    }
+  };
+
+  useEffect(() => {
+    setLiveScrapedProjects([]);
+    setJobProjectsData(null);
+  }, [activeJob?.job_id]);
+
+  useEffect(() => {
+    void loadWebsiteHealth();
+    const interval = setInterval(
+      () => void loadWebsiteHealth(),
+      isRunning ? 30000 : 60000
+    );
+    return () => clearInterval(interval);
+  }, [isRunning, loadWebsiteHealth]);
 
   // Periodic status poll when job is running
   useEffect(() => {
@@ -307,13 +441,6 @@ export default function ScraperControlPage() {
     }, 2500);
     return () => clearInterval(interval);
   }, [isRunning, activeJob?.job_id]);
-
-  // Auto-scroll logs
-  useEffect(() => {
-    if (showLogs && autoScrollLogs) {
-      logsEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [logs, showLogs, autoScrollLogs]);
 
   // WebSocket live connection
   useEffect(() => {
@@ -348,17 +475,24 @@ export default function ScraperControlPage() {
               },
             ]);
           } else if (payload.type === "project_scraped" && payload.project) {
-            // Live real-time stream of newly extracted project
-            setLiveScrapedProjects((prev) => {
-              const cleanId = payload.project.rera_id;
-              if (prev.some((p) => p.rera_id === cleanId)) return prev;
-              return [payload.project, ...prev];
-            });
+            const cleanId = String(payload.project.rera_id || "").trim().toUpperCase();
+            if (cleanId) {
+              const project = { ...payload.project, rera_id: cleanId } as ScrapedProjectItem;
+              setLiveScrapedProjects((prev) => {
+                return [
+                  project,
+                  ...prev.filter((p) => p.rera_id.trim().toUpperCase() !== cleanId),
+                ];
+              });
+            }
+            const extractedCount = Number(payload.projects_extracted);
             setActiveJob((prev) =>
               prev
                 ? {
                     ...prev,
-                    projects_extracted: (prev.projects_extracted || 0) + 1,
+                    projects_extracted: Number.isFinite(extractedCount)
+                      ? Math.max(prev.projects_extracted || 0, extractedCount)
+                      : prev.projects_extracted || 0,
                   }
                 : null
             );
@@ -371,11 +505,12 @@ export default function ScraperControlPage() {
                     summary_json: payload.summary,
                     projects_found: payload.summary.total_discovered || prev.projects_found,
                     projects_extracted: Math.max(
-                      payload.summary.successfully_scraped || payload.summary.successful_scraped || 0,
-                      payload.summary.total_saved_or_updated || 0,
-                      payload.summary.project_records?.length || 0,
-                      prev.projects_extracted || 0
+                      prev.projects_extracted || 0,
+                      payload.summary.successfully_scraped ??
+                        payload.summary.successful_scraped ??
+                        0
                     ),
+                    projects_failed: payload.summary.failed_projects ?? prev.projects_failed,
                   }
                 : null
             );
@@ -526,13 +661,33 @@ export default function ScraperControlPage() {
   };
 
   const handleCancelJob = async () => {
-    if (!activeJob) return;
+    if (!activeJob || cancelRequestInFlight.current) return;
+    const jobId = activeJob.job_id;
+    cancelRequestInFlight.current = true;
+    setCancellingJobId(jobId);
+    setError(null);
     try {
-      await cancelScrapeJob(activeJob.job_id);
-      setActiveJob((prev) => (prev ? { ...prev, status: "CANCELLED" } : null));
-      await loadJobs(activeJob.job_id);
+      await cancelScrapeJob(jobId);
     } catch (err: any) {
-      setError("Failed to cancel job: " + (err?.message || ""));
+      let message = "Failed to cancel job: " + (err?.message || "");
+      try {
+        await loadJobs(jobId);
+      } catch (refreshError: any) {
+        message += "; failed to refresh job state: " + (refreshError?.message || "");
+      }
+      setError(message);
+      cancelRequestInFlight.current = false;
+      setCancellingJobId(null);
+      return;
+    }
+
+    try {
+      await loadJobs(jobId);
+    } catch (err: any) {
+      setError("Cancellation was requested, but the latest job state could not be refreshed: " + (err?.message || ""));
+    } finally {
+      cancelRequestInFlight.current = false;
+      setCancellingJobId(null);
     }
   };
 
@@ -547,28 +702,68 @@ export default function ScraperControlPage() {
     }
   };
 
+  const handleResumeJob = async (jobId: string) => {
+    setResumingJobId(jobId);
+    setError(null);
+    try {
+      const newJob = await resumeScrapeJob(jobId);
+      setActiveJob(newJob);
+      setLogs([]);
+      setJobProjectsData(null);
+      setLiveScrapedProjects([]);
+      setShowLogs(true);
+      await loadJobs(newJob.job_id);
+      await loadLogs(newJob.job_id);
+    } catch (err: any) {
+      setError("Failed to resume scrape job: " + (err?.message || ""));
+    } finally {
+      setResumingJobId(null);
+    }
+  };
+
   // Compute progress percentage
   const calculateProgress = () => {
     if (!activeJob) return 0;
-    if (activeJob.status === "COMPLETED") return 100;
-    if (activeJob.end_page && activeJob.end_page >= activeJob.start_page) {
-      const totalPages = Math.max(1, activeJob.end_page - activeJob.start_page + 1);
-      const cur = (activeJob.current_page || activeJob.start_page) - activeJob.start_page + 1;
-      const pct = Math.round((cur / totalPages) * 100);
-      return Math.min(Math.max(pct, 5), 95);
-    }
-    // When in All Pages mode without fixed upper bound
-    return 60;
+    if (["COMPLETED", "COMPLETED_WITH_ERRORS"].includes(activeJob.status)) return 100;
+    const summary = activeJob.summary_json || {};
+    const processedPages =
+      summary.pages_processed ??
+      (summary.successful_pages_count || 0) + (summary.failed_pages_count || 0);
+    const totalPages =
+      summary.total_pages_target ||
+      summary.detected_total_pages ||
+      (activeJob.end_page && activeJob.end_page >= activeJob.start_page
+        ? activeJob.end_page - activeJob.start_page + 1
+        : 0);
+    if (!totalPages) return 0;
+    return Math.min(100, Math.round((processedPages / totalPages) * 100));
   };
 
   // Extract smart summary counters from activeJob
   const summary = activeJob?.summary_json || {};
+  const activeVisitedPages = new Set<number>([
+    ...(summary.visited_pages || []),
+    ...(summary.successful_pages || []),
+    ...(summary.failed_pages || []),
+  ]);
+  const hasActivePageTelemetry =
+    typeof summary.pages_visited_count === "number" ||
+    Array.isArray(summary.visited_pages) ||
+    Array.isArray(summary.successful_pages) ||
+    Array.isArray(summary.failed_pages);
+  const activePagesVisited = summary.pages_visited_count ?? activeVisitedPages.size;
+  const activePageTarget =
+    summary.total_pages_target ??
+    summary.detected_total_pages ??
+    (activeJob?.end_page && activeJob.end_page >= activeJob.start_page
+      ? activeJob.end_page - activeJob.start_page + 1
+      : null);
   const totalDiscovered = summary.total_discovered || activeJob?.projects_found || 0;
   const newProjects = summary.new_projects ?? summary.new_projects_found ?? 0;
   const existingChecked = summary.existing_checked ?? 0;
   const unchangedSkipped = summary.unchanged_skipped ?? 0;
   const updatedRescrapped = summary.updated_rescrapped ?? summary.updated_rescraped ?? 0;
-  const successfulScraped = summary.successful_scraped ?? summary.successfully_scraped ?? activeJob?.projects_extracted ?? 0;
+  const successfulScraped = activeJob?.projects_extracted ?? summary.successfully_scraped ?? summary.successful_scraped ?? 0;
   const failedProjects = summary.failed_projects ?? activeJob?.projects_failed ?? 0;
   const totalSavedOrUpdated = summary.total_saved_or_updated ?? (newProjects + updatedRescrapped);
   const projectDetailsMap = summary.project_details || {};
@@ -590,13 +785,15 @@ export default function ScraperControlPage() {
     // 2. Projects from summary_json checkpoint (records/details)
     const summaryRecords: any[] = summary.project_records || (summary.project_details ? Object.values(summary.project_details) : []);
     for (const sr of summaryRecords) {
+      const sourceStatus = String(sr.status || "").toUpperCase();
+      if (sourceStatus !== "UNCHANGED_SKIPPED" && sourceStatus !== "FAILED") continue;
       const rid = (sr.rera_id || "").trim().toUpperCase();
       if (rid) {
         const existing = map.get(rid);
         map.set(rid, {
           rera_id: rid,
-          project_name: sr.project_name || existing?.project_name || "Unknown Project",
-          project_status: sr.status || existing?.project_status || "Active",
+          project_name: sr.project_name || existing?.project_name || null,
+          project_status: existing?.project_status || null,
           district: sr.district || existing?.district || activeJob?.district_name,
           website_last_modified: sr.website_last_modified || existing?.website_last_modified,
           stored_last_modified: sr.existing_last_modified || sr.stored_last_modified || existing?.stored_last_modified,
@@ -661,31 +858,41 @@ export default function ScraperControlPage() {
 
   // Dynamic KPIs that stay accurately synchronized in real time with both summary_json and live table
   const kpiDiscovered = Math.max(totalDiscovered, displayProjects.length);
-  const liveScrapedCount = useMemo(() => {
-    return displayProjects.filter(
-      (p) =>
-        p.action === "SCRAPED_OK" ||
-        p.action === "Scraped & Committed" ||
-        p.decision_status === "NEW" ||
-        p.decision_status === "UPDATED" ||
-        p.decision_status === "UPDATED_RESCRAPED" ||
-        p.decision_status === "UPDATED_RESCRAPPED" ||
-        p.decision_status === "SCRAPED_OK"
-    ).length;
-  }, [displayProjects]);
   const liveSkippedCount = useMemo(() => {
     return displayProjects.filter(
       (p) => p.action === "Skip" || p.decision_status === "UNCHANGED_SKIPPED"
     ).length;
   }, [displayProjects]);
-  const kpiScrapedOk = Math.max(successfulScraped, liveScrapedCount);
-  const kpiSkipped = Math.max(unchangedSkipped, liveSkippedCount);
+  const kpiScrapedOk = successfulScraped;
+  const kpiSkipped = Math.max(
+    unchangedSkipped,
+    liveSkippedCount,
+    jobProjectsData?.skipped_count || 0
+  );
   const kpiSavedOrUpdated = Math.max(totalSavedOrUpdated, kpiScrapedOk);
   const kpiExistingChecked = Math.max(existingChecked, kpiSkipped + (updatedRescrapped || 0));
   const kpiNewProjects = Math.max(
     newProjects,
     kpiScrapedOk > updatedRescrapped ? kpiScrapedOk - updatedRescrapped : kpiScrapedOk
   );
+  const websiteStatus = websiteHealth?.current?.status || "UNKNOWN";
+  const websiteStatusStyle =
+    websiteStatus === "WORKING"
+      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+      : websiteStatus === "BLOCKED"
+      ? "bg-orange-50 text-orange-700 border-orange-200"
+      : websiteStatus === "NOT_WORKING"
+      ? "bg-red-50 text-red-700 border-red-200"
+      : "bg-gray-50 text-gray-600 border-gray-200";
+  const websiteStatusDot =
+    websiteStatus === "WORKING"
+      ? "bg-emerald-500"
+      : websiteStatus === "BLOCKED"
+      ? "bg-orange-500"
+      : websiteStatus === "NOT_WORKING"
+      ? "bg-red-500"
+      : "bg-gray-400";
+  const healthNotifications = websiteHealth?.notifications.slice(0, 4) || [];
 
   const handleInspectByReraId = async (reraId: string) => {
     const cleanId = reraId.trim().toUpperCase();
@@ -755,13 +962,13 @@ export default function ScraperControlPage() {
       )}
 
       {/* Grid: Left Column (Filters & Start Scrape) & Right Column (Telemetry & Results) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 overflow-x-hidden lg:items-stretch">
         {/* ======================================================== */}
         {/* LEFT COLUMN: MAHARERA SEARCH FILTERS (5 Columns)        */}
         {/* ======================================================== */}
-        <div className="lg:col-span-5 bg-white rounded-xl border border-gray-200 p-5 shadow-xs flex flex-col justify-between">
+        <div className="scraper-panel-scroll lg:col-span-5 bg-white rounded-xl border border-gray-200 p-5 shadow-xs flex flex-col justify-between min-h-0 overflow-x-hidden lg:h-[calc(100vh-13rem)] lg:min-h-[360px] lg:overflow-y-auto overscroll-contain">
           <div>
-            <div className="flex items-center justify-between pb-3 mb-4 border-b border-gray-100">
+            <div className="sticky top-0 z-10 flex items-center justify-between pb-3 mb-4 border-b border-gray-100 bg-white">
               <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
                 <Filter size={16} className="text-blue-600" /> Search MahaRERA Projects
               </h2>
@@ -1082,6 +1289,8 @@ export default function ScraperControlPage() {
                         >
                           <option value="1">1 Worker</option>
                           <option value="2">2 Workers</option>
+                          <option value="3">3 Workers</option>
+                          <option value="4">4 Workers</option>
                         </select>
                       </div>
                       <label className="flex items-center gap-2 cursor-pointer pt-3">
@@ -1149,10 +1358,112 @@ export default function ScraperControlPage() {
         {/* ======================================================== */}
         {/* RIGHT COLUMN: REAL-TIME TELEMETRY & RESULTS (7 Columns)  */}
         {/* ======================================================== */}
-        <div className="lg:col-span-7 space-y-6">
+        <div className="scraper-panel-scroll lg:col-span-7 space-y-6 min-h-0 overflow-x-hidden lg:h-[calc(100vh-13rem)] lg:min-h-[360px] lg:overflow-y-auto overscroll-contain">
+          {/* Website Health & Availability Monitoring */}
+          <section className="bg-white rounded-xl border border-gray-200 p-5 shadow-xs">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 mb-3 border-b border-gray-100">
+              <div>
+                <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                  <Globe2 size={16} className="text-blue-600" />
+                  Website Health & Availability Monitoring
+                </h2>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Live checks of the MahaRERA portal and required search page
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadWebsiteHealth(true)}
+                disabled={checkingWebsite}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition disabled:opacity-50"
+              >
+                <RefreshCw size={12} className={checkingWebsite ? "animate-spin" : ""} />
+                {checkingWebsite ? "Checking..." : "Check Website Status"}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full border text-xs font-bold ${websiteStatusStyle}`}>
+                <span className={`w-2 h-2 rounded-full ${websiteStatusDot} ${websiteStatus === "UNKNOWN" ? "animate-pulse" : ""}`} />
+                {websiteStatus === "UNKNOWN"
+                  ? "Checking"
+                  : websiteStatus === "WORKING"
+                  ? "Working"
+                  : websiteStatus === "BLOCKED"
+                  ? "Blocked"
+                  : "Not Working"}
+              </span>
+              <span className="text-[11px] text-gray-500">
+                Last checked: {formatIstTimestamp(websiteHealth?.current?.checked_at)}
+              </span>
+            </div>
+
+            {websiteHealth?.current?.status === "WORKING" ? (
+              <p className="mt-2 text-xs text-emerald-700">
+                {websiteHealth.current.reason || "MahaRERA and the required search page are accessible."}
+                <span className="block text-[11px] text-gray-500 mt-1">
+                  Latest successful check: {formatIstTimestamp(websiteHealth.last_working_at)}
+                </span>
+              </p>
+            ) : websiteHealth?.current ? (
+              <p className={`mt-2 text-xs ${websiteStatus === "BLOCKED" ? "text-orange-800" : "text-red-700"}`}>
+                {websiteHealth.current.reason || "No additional issue details were returned."}
+                {websiteHealth.current.http_status_code && (
+                  <span className="ml-1 font-mono">(HTTP {websiteHealth.current.http_status_code})</span>
+                )}
+              </p>
+            ) : (
+              <p className="mt-2 text-xs text-gray-500">
+                {websiteHealthError || "Waiting for the first live health check."}
+              </p>
+            )}
+            {websiteHealthError && websiteHealth?.current && (
+              <p className="mt-2 text-[11px] text-red-600">Refresh error: {websiteHealthError}</p>
+            )}
+
+            <div className="mt-4 pt-3 border-t border-gray-100">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-[11px] font-bold text-gray-600 uppercase tracking-wider flex items-center gap-1.5">
+                  {websiteStatus === "BLOCKED" ? (
+                    <ShieldAlert size={13} className="text-orange-600" />
+                  ) : (
+                    <Bell size={13} className="text-gray-500" />
+                  )}
+                  Website notifications
+                </h3>
+                {(websiteHealth?.unread_notifications || 0) > 0 && (
+                  <span className="text-[10px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-full px-2 py-0.5">
+                    {websiteHealth?.unread_notifications} unread
+                  </span>
+                )}
+              </div>
+              {healthNotifications.length ? (
+                <div className="space-y-2">
+                  {healthNotifications.map((notification) => (
+                    <div
+                      key={notification.id}
+                      className={`rounded-lg border p-2.5 ${notification.is_read ? "bg-gray-50 border-gray-200" : "bg-blue-50/60 border-blue-200"}`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="text-xs font-semibold text-gray-800">{notification.title}</span>
+                        <span className={`text-[9px] uppercase font-bold tracking-wide ${notification.severity === "HIGH" ? "text-orange-700" : notification.severity === "CRITICAL" ? "text-red-700" : notification.severity === "RECOVERY" ? "text-emerald-700" : "text-gray-500"}`}>
+                          {notification.severity}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-600 mt-0.5 break-words">{notification.message}</p>
+                      <p className="text-[10px] text-gray-400 mt-1">{formatIstTimestamp(notification.created_at)}</p>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-gray-400">No website incidents or recovery notifications recorded.</p>
+              )}
+            </div>
+          </section>
+
           {/* Section B1: Active Job Status & Summary KPIs */}
           <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-xs">
-            <div className="flex items-center justify-between pb-3 mb-4 border-b border-gray-100">
+            <div className="sticky top-0 z-10 -mx-5 -mt-5 flex items-center justify-between gap-3 bg-white px-5 pt-5 pb-3 mb-4 border-b border-gray-100">
               <div>
                 <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
                   <Activity size={16} className="text-emerald-600" /> Active Job Status & Summary
@@ -1168,7 +1479,7 @@ export default function ScraperControlPage() {
                     variant={
                       activeJob.status === "COMPLETED"
                         ? "success"
-                        : activeJob.status === "RUNNING" || activeJob.status === "STARTING"
+                        : activeJob.status === "RUNNING" || activeJob.status === "STARTING" || activeJob.status === "CANCELLING"
                         ? "primary"
                         : activeJob.status === "CANCELLED"
                         ? "neutral"
@@ -1177,16 +1488,17 @@ export default function ScraperControlPage() {
                         : "danger"
                     }
                   >
-                    {activeJob.status}
+                    {getScrapeStatusLabel(activeJob.status)}
                   </Badge>
 
                   {(activeJob.status === "RUNNING" || activeJob.status === "STARTING") && (
                     <button
                       onClick={handleCancelJob}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 transition"
+                      disabled={cancellingJobId === activeJob.job_id}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 transition disabled:opacity-50 disabled:cursor-not-allowed"
                       title="Cancel running scrape job"
                     >
-                      <Square size={11} /> Cancel
+                      <Square size={11} /> {cancellingJobId === activeJob.job_id ? "Requesting stop..." : "Cancel"}
                     </button>
                   )}
                   {(activeJob.status === "COMPLETED_WITH_ERRORS" || activeJob.status === "FAILED") && (
@@ -1205,7 +1517,7 @@ export default function ScraperControlPage() {
             {activeJob ? (
               <div className="space-y-4">
                 {/* Job Metadata Bar */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 bg-gray-50 rounded-xl border border-gray-200/70 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2.5 p-3 bg-gray-50 rounded-xl border border-gray-200/70 text-xs">
                   <div>
                     <span className="text-[10px] uppercase font-bold text-gray-400 block">Job Identifier</span>
                     <span className="font-mono font-medium text-gray-800 truncate block">
@@ -1228,8 +1540,18 @@ export default function ScraperControlPage() {
                   </div>
                   <div>
                     <span className="text-[10px] uppercase font-bold text-gray-400 block">Started At</span>
-                    <span className="font-mono text-gray-600 block">
-                      {activeJob.started_at ? new Date(activeJob.started_at).toLocaleTimeString() : "—"}
+                    <span className="font-mono text-gray-600 block break-words">
+                      {formatIstTimestamp(activeJob.started_at)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-gray-400 block">Ended At</span>
+                    <span className="font-mono text-gray-600 block break-words">
+                      {activeJob.completed_at
+                        ? formatIstTimestamp(activeJob.completed_at)
+                        : activeJob.status === "STARTING" || activeJob.status === "RUNNING" || activeJob.status === "CANCELLING"
+                        ? "Not yet completed"
+                        : "—"}
                     </span>
                   </div>
                 </div>
@@ -1238,7 +1560,7 @@ export default function ScraperControlPage() {
                 <div className="space-y-1.5">
                   <div className="flex justify-between items-center text-xs">
                     <span className="font-medium text-gray-700 flex items-center gap-1.5">
-                      {activeJob.status === "RUNNING" ? (
+                      {activeJob.status === "RUNNING" || activeJob.status === "STARTING" || activeJob.status === "CANCELLING" ? (
                         <RefreshCw size={12} className="animate-spin text-blue-600" />
                       ) : activeJob.status === "COMPLETED" ? (
                         <CheckCircle2 size={12} className="text-emerald-600" />
@@ -1246,11 +1568,13 @@ export default function ScraperControlPage() {
                         <Clock size={12} className="text-gray-400" />
                       )}
                       <span>
-                        {activeJob.status === "RUNNING"
-                          ? `Processing Page ${activeJob.current_page || activeJob.start_page}...`
+                        {activeJob.status === "CANCELLING"
+                          ? "Stopping scraper..."
+                          : activeJob.status === "RUNNING" || activeJob.status === "STARTING"
+                          ? `Processing Page ${summary.current_page || activeJob.current_page || activeJob.start_page}...`
                           : activeJob.status === "COMPLETED"
                           ? "Extraction completed successfully."
-                          : `Job ${activeJob.status.toLowerCase()}`}
+                          : `Job ${getScrapeStatusLabel(activeJob.status).toLowerCase()}`}
                       </span>
                     </span>
                     <span className="font-mono text-gray-500">
@@ -1272,7 +1596,7 @@ export default function ScraperControlPage() {
                 </div>
 
                 {/* Error / Diagnostic Note Alert */}
-                {(activeJob.error_message || activeJob.status === "COMPLETED_WITH_ERRORS" || activeJob.status === "FAILED") && (
+                {(activeJob.error_message || activeJob.latest_warning_or_error || activeJob.status === "COMPLETED_WITH_ERRORS" || activeJob.status === "FAILED") && (
                   <div className={`flex items-start gap-2.5 p-3 rounded-xl text-xs shadow-2xs ${
                     activeJob.status === "FAILED" ? "bg-rose-50 border border-rose-200 text-rose-900" : "bg-amber-50 border border-amber-200 text-amber-900"
                   }`}>
@@ -1280,7 +1604,7 @@ export default function ScraperControlPage() {
                     <div className="w-full">
                       <span className="font-semibold block">Execution Diagnostic & Error Details:</span>
                       <p className="text-[11px] leading-relaxed mt-0.5">
-                        {activeJob.error_message || (activeJob.status === "COMPLETED_WITH_ERRORS"
+                        {activeJob.error_message || activeJob.latest_warning_or_error || (activeJob.status === "COMPLETED_WITH_ERRORS"
                           ? "Some pages or project detail pages could not be extracted during this run. See the Failed counter in the metrics grid and Diagnostic Logs below for exact reasons."
                           : "Job terminated due to an error. Check the Process Logs below for the full traceback.")}
                       </p>
@@ -1315,7 +1639,7 @@ export default function ScraperControlPage() {
                     </div>
 
                     <div className="p-2.5 bg-emerald-50/60 border border-emerald-200/70 rounded-lg">
-                      <span className="text-emerald-700 text-[10px] uppercase font-bold block">Scraped OK</span>
+                      <span className="text-emerald-700 text-[10px] uppercase font-bold block">Total Projects Extracted</span>
                       <span className="text-base font-bold text-emerald-800">{kpiScrapedOk}</span>
                     </div>
 
@@ -1333,6 +1657,31 @@ export default function ScraperControlPage() {
                       <span className="text-emerald-800 text-[10px] uppercase font-bold block">Saved / Updated</span>
                       <span className="text-base font-bold text-emerald-900">{kpiSavedOrUpdated}</span>
                     </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+                  <div className="p-2 bg-gray-50 border border-gray-200/80 rounded-lg">
+                    <span className="text-gray-500 text-[10px] uppercase font-bold block">Pages Visited</span>
+                    <span className="font-bold text-gray-800">
+                      {hasActivePageTelemetry
+                        ? activePageTarget
+                          ? `${activePagesVisited}/${activePageTarget}`
+                          : activePagesVisited
+                        : "—"}
+                    </span>
+                  </div>
+                  <div className="p-2 bg-blue-50/60 border border-blue-200/70 rounded-lg">
+                    <span className="text-blue-600 text-[10px] uppercase font-bold block">Current Page</span>
+                    <span className="font-bold text-blue-800">{summary.current_page ?? activeJob.current_page ?? "—"}</span>
+                  </div>
+                  <div className="p-2 bg-emerald-50/60 border border-emerald-200/70 rounded-lg">
+                    <span className="text-emerald-700 text-[10px] uppercase font-bold block">Successful Pages</span>
+                    <span className="font-bold text-emerald-800">{summary.successful_pages_count ?? 0}</span>
+                  </div>
+                  <div className="p-2 bg-red-50/60 border border-red-200/70 rounded-lg">
+                    <span className="text-red-600 text-[10px] uppercase font-bold block">Failed Pages</span>
+                    <span className="font-bold text-red-700">{summary.failed_pages_count ?? 0}</span>
                   </div>
                 </div>
 
@@ -1388,33 +1737,39 @@ export default function ScraperControlPage() {
                       </button>
                     </div>
 
-                    {/* Quick Export Downloads for Active Job */}
+                    {/* Quick Export Downloads for Active Job (CSV & XLSX only) */}
                     <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] font-semibold text-gray-400 mr-1 hidden sm:inline">Extract:</span>
-                      <a
-                        href={`http://127.0.0.1:8000/api/scraper/jobs/${activeJob.job_id}/export?format=csv`}
-                        download
-                        className="px-2 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition flex items-center gap-1 shadow-2xs"
-                        title="Download CSV for this job"
+                      <span className="text-[11px] font-semibold text-gray-400 mr-1 hidden sm:inline">Extract (56-col Raw):</span>
+                      <button
+                        type="button"
+                        disabled={exportBusyKey === `job-csv-${activeJob.job_id}`}
+                        onClick={() =>
+                          handleDownloadExport(
+                            `job-csv-${activeJob.job_id}`,
+                            `/api/scraper/jobs/${encodeURIComponent(activeJob.job_id)}/export?format=csv`,
+                            `MahaRERA_${activeJob.job_id}_raw_56col.csv`
+                          )
+                        }
+                        className="px-2 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition flex items-center gap-1 shadow-2xs disabled:opacity-50 cursor-pointer"
+                        title="Download this job's raw 56-column CSV file"
                       >
                         <Download size={11} /> CSV
-                      </a>
-                      <a
-                        href={`http://127.0.0.1:8000/api/scraper/jobs/${activeJob.job_id}/export?format=excel`}
-                        download
-                        className="px-2 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition flex items-center gap-1 shadow-2xs"
-                        title="Download Excel for this job"
+                      </button>
+                      <button
+                        type="button"
+                        disabled={exportBusyKey === `job-xlsx-${activeJob.job_id}`}
+                        onClick={() =>
+                          handleDownloadExport(
+                            `job-xlsx-${activeJob.job_id}`,
+                            `/api/scraper/jobs/${encodeURIComponent(activeJob.job_id)}/export?format=excel`,
+                            `MahaRERA_${activeJob.job_id}_raw_56col.xlsx`
+                          )
+                        }
+                        className="px-2 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition flex items-center gap-1 shadow-2xs disabled:opacity-50 cursor-pointer"
+                        title="Download this job's raw 56-column Excel (.xlsx) file"
                       >
                         <FileSpreadsheet size={11} /> Excel
-                      </a>
-                      <a
-                        href={`http://127.0.0.1:8000/api/scraper/jobs/${activeJob.job_id}/export?format=json`}
-                        download
-                        className="px-2 py-1 text-[11px] font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 rounded-md transition flex items-center gap-1 shadow-2xs"
-                        title="Download JSON for this job"
-                      >
-                        <Download size={11} /> JSON
-                      </a>
+                      </button>
                     </div>
                   </div>
 
@@ -1475,8 +1830,8 @@ export default function ScraperControlPage() {
                           </p>
                         </div>
                       ) : (
-                        <div className="max-h-[380px] overflow-y-auto border border-gray-200 rounded-lg overflow-hidden shadow-2xs">
-                          <table className="w-full text-left text-xs">
+                        <div className="scraper-panel-scroll max-h-[380px] overflow-x-auto overflow-y-auto border border-gray-200 rounded-lg shadow-2xs">
+                          <table className="w-full min-w-[760px] text-left text-xs">
                             <thead className="bg-gray-50 text-gray-600 uppercase font-semibold text-[10px] border-b border-gray-200 sticky top-0 z-10">
                               <tr>
                                 <th className="py-2.5 px-3">RERA ID</th>
@@ -1592,22 +1947,6 @@ export default function ScraperControlPage() {
                             />
                           </div>
 
-                          {/* Auto-scroll toggle */}
-                          <button
-                            onClick={() => setAutoScrollLogs(!autoScrollLogs)}
-                            className={`px-2 py-1 text-[11px] font-medium rounded border transition flex items-center gap-1 cursor-pointer ${
-                              autoScrollLogs
-                                ? "bg-blue-50 text-blue-700 border-blue-200"
-                                : "bg-white text-gray-500 border-gray-200 hover:bg-gray-50"
-                            }`}
-                            title={autoScrollLogs ? "Auto-scroll ON (click to pause)" : "Auto-scroll PAUSED (click to resume)"}
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full ${autoScrollLogs ? "bg-blue-600 animate-pulse" : "bg-gray-400"}`}
-                            />
-                            <span>Auto-scroll</span>
-                          </button>
-
                           {/* Clear Logs */}
                           <button
                             onClick={handleClearLogs}
@@ -1720,7 +2059,6 @@ export default function ScraperControlPage() {
                               );
                             })
                         )}
-                        <div ref={logsEndRef} />
                       </div>
                     </div>
                   )}
@@ -1781,21 +2119,44 @@ export default function ScraperControlPage() {
                 <th className="py-3 px-4">District / Filter</th>
                 <th className="py-3 px-4 text-center">Page Scope</th>
                 <th className="py-3 px-4 text-center">Projects Extracted</th>
+                <th className="py-3 px-4 text-center">Projects Skipped</th>
                 <th className="py-3 px-4 text-center">Status</th>
                 <th className="py-3 px-4">Started</th>
+                <th className="py-3 px-4">Ended</th>
                 <th className="py-3 px-4 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 font-sans">
               {jobs.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-gray-400">
+                  <td colSpan={9} className="py-8 text-center text-gray-400">
                     No scraping jobs recorded yet. Configure your search filters above and click &quot;Launch Scraping Job&quot;.
                   </td>
                 </tr>
               ) : (
                 jobs.map((job) => {
                   const isSelected = activeJob?.job_id === job.job_id;
+                  const jobSummary = job.summary_json || {};
+                  const visitedPages = new Set<number>([
+                    ...(jobSummary.visited_pages || []),
+                    ...(jobSummary.successful_pages || []),
+                    ...(jobSummary.failed_pages || []),
+                  ]);
+                  const hasPageTelemetry =
+                    typeof jobSummary.pages_visited_count === "number" ||
+                    Array.isArray(jobSummary.visited_pages) ||
+                    Array.isArray(jobSummary.successful_pages) ||
+                    Array.isArray(jobSummary.failed_pages);
+                  const pagesVisited =
+                    jobSummary.pages_visited_count ?? visitedPages.size;
+                  const isAllPages =
+                    job.filters_json?.scrape_all_pages || !job.end_page;
+                  const pageTarget =
+                    jobSummary.total_pages_target ??
+                    jobSummary.detected_total_pages ??
+                    (!isAllPages && typeof job.end_page === "number"
+                      ? job.end_page - job.start_page + 1
+                      : null);
                   const filterDesc = job.filters_json?.search_query
                     ? `Query: ${job.filters_json.search_query}`
                     : job.filters_json?.pincode
@@ -1816,17 +2177,35 @@ export default function ScraperControlPage() {
                         {filterDesc}
                       </td>
                       <td className="py-3 px-4 text-center font-mono text-gray-600">
-                        {job.filters_json?.scrape_all_pages || !job.end_page ? (
+                        {isAllPages ? (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-purple-50 text-purple-700 border border-purple-200">
                             Pages {job.start_page}–All
                           </span>
                         ) : (
                           `Pages ${job.start_page}–${job.end_page}`
                         )}
+                        <div
+                          className="mt-1 text-[10px] text-gray-500 font-sans"
+                          title={`Visited pages: ${Array.from(visitedPages)
+                            .sort((a, b) => a - b)
+                            .join(", ") || "none recorded"}`}
+                        >
+                          {hasPageTelemetry
+                            ? pageTarget
+                              ? `${pagesVisited}/${pageTarget} pages visited`
+                              : `${pagesVisited} pages visited`
+                            : "Page visits not recorded"}
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-center">
                         <span className="font-semibold text-emerald-600">
-                          {job.projects_extracted || job.summary_json?.successfully_scraped || job.summary_json?.project_records?.length || 0}
+                          {job.projects_extracted ?? job.summary_json?.successfully_scraped ?? job.summary_json?.successful_scraped ?? 0}
+                        </span>
+                        <span className="text-[10px] text-gray-500 ml-1">projects</span>
+                      </td>
+                      <td className="py-3 px-4 text-center">
+                        <span className="font-semibold text-slate-700">
+                          {job.summary_json?.unchanged_skipped || 0}
                         </span>
                         <span className="text-[10px] text-gray-500 ml-1">projects</span>
                       </td>
@@ -1835,7 +2214,7 @@ export default function ScraperControlPage() {
                           variant={
                             job.status === "COMPLETED"
                               ? "success"
-                              : job.status === "RUNNING" || job.status === "STARTING"
+                              : job.status === "RUNNING" || job.status === "STARTING" || job.status === "CANCELLING"
                               ? "primary"
                               : job.status === "CANCELLED"
                               ? "neutral"
@@ -1844,7 +2223,7 @@ export default function ScraperControlPage() {
                               : "danger"
                           }
                         >
-                          {job.status}
+                          {getScrapeStatusLabel(job.status)}
                         </Badge>
                         {job.error_message && (
                           <div
@@ -1857,7 +2236,10 @@ export default function ScraperControlPage() {
                         )}
                       </td>
                       <td className="py-3 px-4 font-mono text-gray-500">
-                        {job.started_at ? new Date(job.started_at).toLocaleString() : "—"}
+                        {formatIstTimestamp(job.started_at)}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-gray-500">
+                        {formatIstTimestamp(job.completed_at)}
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center gap-1.5">
@@ -1894,19 +2276,42 @@ export default function ScraperControlPage() {
                           >
                             <Database size={11} />
                             <span>
-                              View Data ({job.projects_extracted || job.summary_json?.successfully_scraped || job.summary_json?.project_records?.length || 0})
+                              View Data ({job.exportable_count ?? job.projects_extracted ?? job.summary_json?.successfully_scraped ?? job.summary_json?.successful_scraped ?? 0})
                             </span>
                           </button>
-                          <a
-                            href={`http://127.0.0.1:8000/api/scraper/jobs/${job.job_id}/export?format=csv`}
-                            download
-                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition shadow-2xs"
-                            title="Download CSV dataset for this job"
+                          <button
+                            type="button"
+                            disabled={exportBusyKey === `row-csv-${job.job_id}`}
+                            onClick={() =>
+                              handleDownloadExport(
+                                `row-csv-${job.job_id}`,
+                                `/api/scraper/jobs/${encodeURIComponent(job.job_id)}/export?format=csv`,
+                                `MahaRERA_${job.job_id}_raw_56col.csv`
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition shadow-2xs disabled:opacity-50 cursor-pointer"
+                            title="Download 56-column raw CSV"
                           >
                             <Download size={11} />
                             <span>CSV</span>
-                          </a>
-                          {job.status !== "RUNNING" && job.status !== "STARTING" && (
+                          </button>
+                          <button
+                            type="button"
+                            disabled={exportBusyKey === `row-xlsx-${job.job_id}`}
+                            onClick={() =>
+                              handleDownloadExport(
+                                `row-xlsx-${job.job_id}`,
+                                `/api/scraper/jobs/${encodeURIComponent(job.job_id)}/export?format=excel`,
+                                `MahaRERA_${job.job_id}_raw_56col.xlsx`
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition shadow-2xs disabled:opacity-50 cursor-pointer"
+                            title="Download 56-column raw Excel (.xlsx)"
+                          >
+                            <FileSpreadsheet size={11} />
+                            <span>Excel</span>
+                          </button>
+                          {job.status !== "RUNNING" && job.status !== "STARTING" && job.status !== "CANCELLING" && (
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -1928,6 +2333,272 @@ export default function ScraperControlPage() {
           </table>
         </div>
       </div>
+
+      <section className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
+        <div className="p-4 border-b border-gray-200 bg-gray-50/50 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-semibold text-gray-900 text-sm">
+              Saved Raw Project Data (projects_raw &middot; 56 Columns)
+            </h3>
+            <p className="text-xs text-gray-500">
+              Browse raw 56-column scraped records by district or status and export validated CSV or Excel (.xlsx) datasets.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={rawSearch}
+              onChange={(e) => {
+                setRawSearch(e.target.value);
+                setDistrictDataPage(1);
+              }}
+              placeholder="Search RERA ID / name..."
+              className="px-3 py-2 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 w-44"
+            />
+            <select
+              id="saved-data-district"
+              aria-label="District"
+              value={dataDistrict}
+              onChange={(e) => {
+                setDataDistrict(e.target.value);
+                setDistrictDataPage(1);
+              }}
+              className="px-3 py-2 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="">
+                All Districts{rawFiltersMeta ? ` (${rawFiltersMeta.total.toLocaleString()})` : ""}
+              </option>
+              {(rawFiltersMeta?.districts?.length
+                ? rawFiltersMeta.districts.map((d) => ({
+                    name: d.district,
+                    label: `${d.district} (${d.count})`,
+                  }))
+                : MAHARASHTRA_DISTRICTS.filter((d) => d.code).map((d) => ({
+                    name: d.name,
+                    label: d.name,
+                  }))
+              ).map((district) => (
+                <option key={district.name} value={district.name}>
+                  {district.label}
+                </option>
+              ))}
+            </select>
+            <select
+              id="saved-data-status"
+              aria-label="Status"
+              value={dataStatus}
+              onChange={(e) => {
+                setDataStatus(e.target.value);
+                setDistrictDataPage(1);
+              }}
+              className="px-3 py-2 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="">All Statuses</option>
+              {(rawFiltersMeta?.statuses || []).map((s) => (
+                <option key={s.status} value={s.status}>
+                  {s.status} ({s.count})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={exportBusyKey === "raw-csv"}
+              onClick={() => {
+                const params = new URLSearchParams();
+                if (dataDistrict) params.set("district", dataDistrict);
+                if (dataStatus) params.set("status", dataStatus);
+                if (rawSearch.trim()) params.set("search", rawSearch.trim());
+                handleDownloadExport(
+                  "raw-csv",
+                  `/api/projects/raw/export/csv?${params.toString()}`,
+                  `MahaRERA_${dataDistrict || "All_Projects"}_raw_56col.csv`
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition disabled:opacity-50 cursor-pointer"
+              title="Download filtered raw 56-column CSV"
+            >
+              <Download size={13} />
+              {exportBusyKey === "raw-csv"
+                ? "Exporting CSV..."
+                : `Download CSV${districtProjects ? ` (${districtProjects.total.toLocaleString()})` : ""}`}
+            </button>
+            <button
+              type="button"
+              disabled={exportBusyKey === "raw-xlsx"}
+              onClick={() => {
+                const params = new URLSearchParams();
+                if (dataDistrict) params.set("district", dataDistrict);
+                if (dataStatus) params.set("status", dataStatus);
+                if (rawSearch.trim()) params.set("search", rawSearch.trim());
+                handleDownloadExport(
+                  "raw-xlsx",
+                  `/api/projects/raw/export/excel?${params.toString()}`,
+                  `MahaRERA_${dataDistrict || "All_Projects"}_raw_56col.xlsx`
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition disabled:opacity-50 cursor-pointer"
+              title="Download filtered raw 56-column Excel (.xlsx)"
+            >
+              <FileSpreadsheet size={13} />
+              {exportBusyKey === "raw-xlsx"
+                ? "Exporting Excel..."
+                : `Download Excel${districtProjects ? ` (${districtProjects.total.toLocaleString()})` : ""}`}
+            </button>
+          </div>
+        </div>
+
+        {exportFeedback && (
+          <div
+            role={exportFeedback.kind === "error" ? "alert" : "status"}
+            className={`px-4 py-2.5 border-b text-xs flex items-center justify-between gap-2 ${
+              exportFeedback.kind === "error"
+                ? "bg-rose-50 border-rose-200 text-rose-800"
+                : "bg-emerald-50 border-emerald-200 text-emerald-800"
+            }`}
+          >
+            <span>{exportFeedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setExportFeedback(null)}
+              className="text-current opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
+        <div className="px-4 py-2 border-b border-gray-100 text-xs text-gray-500 flex items-center justify-between">
+          <span>
+            {districtDataLoading
+              ? "Loading raw project records..."
+              : districtProjects
+              ? `${districtProjects.total.toLocaleString()} raw project records${
+                  dataDistrict ? ` in ${dataDistrict}` : " across all districts"
+                }${dataStatus ? ` (${dataStatus})` : ""} · ${districtProjects.columns?.length || 56} columns`
+              : districtDataError || "Raw project records"}
+          </span>
+          {districtProjects && districtProjects.total_pages > 1 && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDistrictDataPage((page) => Math.max(1, page - 1))}
+                disabled={districtDataPage <= 1 || districtDataLoading}
+                className="px-2 py-1 border border-gray-200 rounded disabled:opacity-40 cursor-pointer"
+              >
+                Previous
+              </button>
+              <span>
+                Page {districtProjects.page} of {districtProjects.total_pages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setDistrictDataPage((page) => Math.min(districtProjects.total_pages, page + 1))}
+                disabled={districtDataPage >= districtProjects.total_pages || districtDataLoading}
+                className="px-2 py-1 border border-gray-200 rounded disabled:opacity-40 cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
+          )}
+        </div>
+
+        {districtDataError ? (
+          <p role="alert" className="p-6 text-center text-xs text-rose-700">{districtDataError}</p>
+        ) : districtDataLoading && !districtProjects ? (
+          <p className="p-6 text-center text-xs text-gray-500">Loading saved raw projects...</p>
+        ) : districtProjects && districtProjects.data.length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-white text-gray-500 uppercase tracking-wider font-semibold border-b border-gray-200">
+                <tr>
+                  <th className="py-2.5 px-4">MahaRERA ID</th>
+                  <th className="py-2.5 px-4">Project</th>
+                  <th className="py-2.5 px-4">District</th>
+                  <th className="py-2.5 px-4">Status</th>
+                  <th className="py-2.5 px-4">Taluka / Locality</th>
+                  <th className="py-2.5 px-4">Completion</th>
+                  <th className="py-2.5 px-4 text-right">Raw Record</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {districtProjects.data.map((project) => (
+                  <tr key={project.rera_id} className="hover:bg-gray-50">
+                    <td className="py-2.5 px-4 font-mono text-blue-700">{project.rera_id}</td>
+                    <td className="py-2.5 px-4 font-medium text-gray-900">{project.project_name || "—"}</td>
+                    <td className="py-2.5 px-4 text-gray-700">{project.district || "—"}</td>
+                    <td className="py-2.5 px-4 text-gray-700">{project.project_status || "—"}</td>
+                    <td className="py-2.5 px-4 text-gray-700">{[project.taluka, project.locality].filter(Boolean).join(" / ") || "—"}</td>
+                    <td className="py-2.5 px-4 text-gray-700">{project.project_completion_date_revised || project.project_completion_date_original || "—"}</td>
+                    <td className="py-2.5 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRawProject(project)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer"
+                      >
+                        <Eye size={11} /> 56 Cols
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="p-6 text-center text-xs text-gray-500">No saved raw projects match the selected filters.</p>
+        )}
+      </section>
+
+      {selectedRawProject && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-2xs p-4"
+          onClick={() => setSelectedRawProject(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-gray-200 shadow-2xl max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-gray-200 flex items-center justify-between bg-gray-50">
+              <div>
+                <h3 className="font-bold text-gray-900 text-sm">
+                  Raw 56-Column Record &middot; {selectedRawProject.rera_id}
+                </h3>
+                <p className="text-xs text-gray-500">
+                  {selectedRawProject.project_name || "—"} ({Object.keys(selectedRawProject).length} columns)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedRawProject(null)}
+                className="p-1.5 text-gray-400 hover:text-gray-700 rounded-lg hover:bg-gray-100 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-auto p-4">
+              <table className="w-full text-left text-xs border border-gray-200 rounded-lg overflow-hidden">
+                <thead className="bg-gray-50 text-gray-600 font-semibold border-b border-gray-200">
+                  <tr>
+                    <th className="py-2 px-3 w-12">#</th>
+                    <th className="py-2 px-3 w-64">Column</th>
+                    <th className="py-2 px-3">Raw Value</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {Object.entries(selectedRawProject).map(([colName, colVal], idx) => (
+                    <tr key={colName} className="align-top hover:bg-gray-50">
+                      <td className="py-2 px-3 text-gray-400 font-mono">{idx + 1}</td>
+                      <td className="py-2 px-3 font-mono font-semibold text-gray-800">{colName}</td>
+                      <td className="py-2 px-3 font-mono text-gray-700 break-all whitespace-pre-wrap">
+                        {colVal ? String(colVal) : <span className="text-gray-300 italic">empty</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ======================================================== */}
       {/* CSV FILE VIEWER POPUP MODAL                              */}
@@ -2042,13 +2713,34 @@ export default function ScraperControlPage() {
                   </button>
                 )}
 
-                <a
-                  href={`http://127.0.0.1:8000/api/scraper/jobs/${csvModalJob.job_id}/export?format=csv`}
-                  download
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition"
+                <button
+                  type="button"
+                  disabled={exportBusyKey === `modal-csv-${csvModalJob.job_id}`}
+                  onClick={() =>
+                    handleDownloadExport(
+                      `modal-csv-${csvModalJob.job_id}`,
+                      `/api/scraper/jobs/${encodeURIComponent(csvModalJob.job_id)}/export?format=csv`,
+                      `MahaRERA_${csvModalJob.job_id}_raw_56col.csv`
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition disabled:opacity-50 cursor-pointer"
                 >
                   <Download size={12} /> Download CSV
-                </a>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportBusyKey === `modal-xlsx-${csvModalJob.job_id}`}
+                  onClick={() =>
+                    handleDownloadExport(
+                      `modal-xlsx-${csvModalJob.job_id}`,
+                      `/api/scraper/jobs/${encodeURIComponent(csvModalJob.job_id)}/export?format=excel`,
+                      `MahaRERA_${csvModalJob.job_id}_raw_56col.xlsx`
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition disabled:opacity-50 cursor-pointer"
+                >
+                  <FileSpreadsheet size={12} /> Download Excel
+                </button>
               </div>
             </div>
 

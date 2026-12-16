@@ -16,6 +16,11 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    # Allow longer migration revision identifiers before later upgrades.
+    op.execute(
+        "ALTER TABLE alembic_version "
+        "ALTER COLUMN version_num TYPE VARCHAR(128)"
+    )
     op.add_column('projects', sa.Column('address', sa.Text(), nullable=True))
     op.add_column('projects', sa.Column('street_name', sa.String(length=255), nullable=True))
 

@@ -175,6 +175,8 @@ def run_isolated_scraper(
 
     db = SessionLocal()
     repo = ScraperRepository(db)
+    db_save_failures = 0
+    db_save_failures_lock = threading.Lock()
 
     # Preload existing projects from DB for smart date comparison
     existing_projects_map: Dict[str, Dict[str, Any]] = {}
@@ -222,6 +224,7 @@ def run_isolated_scraper(
         persist_job_progress_event(job_id, event, worker)
 
     def record_scraped_callback(row_dict: Dict[str, Any]) -> bool:
+        nonlocal db_save_failures
         if cancel_event.is_set():
             return False
 
@@ -304,7 +307,9 @@ def run_isolated_scraper(
             return True
         except Exception as ing_e:
             callback_db.rollback()
-            log_callback("WARNING", f"Database incremental upsert error: {ing_e}")
+            with db_save_failures_lock:
+                db_save_failures += 1
+            log_callback("ERROR", f"Database incremental upsert error: {ing_e}")
             raise
         finally:
             callback_db.close()
@@ -593,7 +598,10 @@ def run_isolated_scraper(
             .with_for_update()
             .first()
         )
-        summary_stats = worker.checkpoint_manager.get_summary_stats()
+        summary_stats = {
+            **worker.checkpoint_manager.get_summary_stats(),
+            "database_save_failures": db_save_failures,
+        }
         checkpoint_data = worker.checkpoint_manager.load_checkpoint()
         completed_pages = checkpoint_data.get("completed_pages", [])
 
@@ -618,12 +626,13 @@ def run_isolated_scraper(
             has_failed_pages = len(failed_pages) > 0
             has_failed_projects = failed_projects_count > 0
             run_err = summary_stats.get("run_error")
+            has_failed_db = db_save_failures > 0
 
             if run_err and (summary_stats.get("successful_scraped", 0) == 0):
                 final_job.status = "FAILED"
                 final_job.error_message = str(run_err)[:500]
                 log_callback("ERROR", f"❌ Job failed: {final_job.error_message}")
-            elif has_failed_pages or has_failed_projects or run_err:
+            elif has_failed_pages or has_failed_projects or has_failed_db or run_err:
                 final_job.status = "COMPLETED_WITH_ERRORS"
                 error_reasons = []
                 if run_err:
@@ -634,6 +643,10 @@ def run_isolated_scraper(
                     sample_fails = [f"{fp.get('project_url', 'Unknown')}: {fp.get('reason', '')}" for fp in failed_projects_list[:2]]
                     detail_str = f" ({', '.join(sample_fails)})" if sample_fails else ""
                     error_reasons.append(f"{failed_projects_count} project(s) failed extraction{detail_str}")
+                if has_failed_db:
+                    error_reasons.append(
+                        f"{db_save_failures} database save failure(s)"
+                    )
                 final_job.error_message = " | ".join(error_reasons)
                 log_callback("WARNING", f"⚠️ Job completed with errors: {final_job.error_message}")
             else:

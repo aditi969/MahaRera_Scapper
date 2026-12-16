@@ -146,7 +146,6 @@ def build_raw_project_payload(raw_record: Dict[str, Any], fallback_rera_id: str)
 
     return payload
 
-
 class IngestionPipeline:
     def __init__(self, db: Session):
         self.db = db
@@ -205,6 +204,13 @@ class IngestionPipeline:
         cleaned, errors, validation_status = validate_project_record(raw_record)
         rera_id = cleaned["rera_id"]
 
+        # Reject missing or malformed RERA registration numbers.
+        import re
+
+        if not re.fullmatch(r"P\d{11}", str(rera_id)):
+            raise ValueError(
+                f"Skipping project with invalid RERA registration number: {rera_id}"
+            )
         allowed_cols = {c.name for c in Project.__table__.columns}
         valid_cleaned = {k: v for k, v in cleaned.items() if k in allowed_cols}
 

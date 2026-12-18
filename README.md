@@ -37,7 +37,6 @@ A high-performance, enterprise-grade data intelligence platform designed to syst
 - **Geographic Map Visualization**: Full Maharashtra interactive Leaflet map plots representative district locations using the MahaRERA district field, aggregates projects by district, and links to individual project profiles.
 - **Interactive Recharts Analytics**: Dynamic charts computing real-time distributions, project type allocations, registration velocity timelines, and revised completion dates.
 - **Scraper Control Center & Live Telemetry**: Complete orchestration console allowing users to select districts, page boundaries, worker concurrency, and monitor actual execution timestamps, page progress, and unique projects extracted one by one via real-time WebSockets (`/ws/scraper`). Retries do not inflate successful counts, and project completion dates remain sourced from MahaRERA data.
-- **Website Availability Monitoring**: Live MahaRERA portal checks distinguish outages from access blocks/CAPTCHAs, persist check history, and create deduplicated incident and recovery notifications.
 - **Data Quality & Schema Integrity Audits**: Automated field-level completeness audits, certificate OCR extraction benchmarks, and boundary checks.
 - **System Health Diagnostics**: Live polling telemetry monitoring API latencies, database connectivity, and engine states.
 
@@ -138,8 +137,6 @@ python run_backend.py
 ```
 - API Docs: `http://127.0.0.1:8000/docs`
 - Health check: `http://127.0.0.1:8000/api/health`
-- MahaRERA website health: `GET http://127.0.0.1:8000/api/health/website`
-- Immediate website check: `POST http://127.0.0.1:8000/api/health/website/check`
 
 #### Terminal 2 — Frontend UI (Next.js)
 ```bash

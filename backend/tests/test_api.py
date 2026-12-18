@@ -396,18 +396,6 @@ def test_optional_page_range_validation():
     assert req_all.end_page is None
 
 
-def test_website_health_classifies_blocks_separately_from_server_errors():
-    from app.services.website_health_service import classify_http_response
-
-    assert classify_http_response(401, "")[0] == "BLOCKED"
-    assert classify_http_response(403, "")[0] == "BLOCKED"
-    assert classify_http_response(429, "")[0] == "BLOCKED"
-    assert classify_http_response(200, "Please solve this CAPTCHA")[0] == "BLOCKED"
-    assert classify_http_response(503, "Service Unavailable")[0] == "NOT_WORKING"
-    assert classify_http_response(200, "<select id='edit-project-district'></select>")[0] == "WORKING"
-    assert classify_http_response(200, "MahaRERA has loaded")[0] == "NOT_WORKING"
-
-
 def test_processed_projects_route_not_captured_by_rera_id(db_session):
     """Ensure /api/projects/processed and /api/projects/raw resolve cleanly to 56-col projects_raw."""
     from fastapi.testclient import TestClient

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Play,
   Square,
@@ -34,9 +34,6 @@ import {
   Copy,
   Check,
   ExternalLink,
-  Globe2,
-  Bell,
-  ShieldAlert,
 } from "lucide-react";
 
 import { PageHeader } from "../../components/layout/PageHeader";
@@ -57,8 +54,6 @@ import {
   fetchProcessedProjects,
   fetchRawProjectFilters,
   downloadExportFile,
-  fetchWebsiteHealth,
-  checkWebsiteStatusNow,
 } from "../../lib/api";
 import {
   ScrapeJobItem,
@@ -69,7 +64,6 @@ import {
   ScrapedProjectItem,
   JobScrapedDataResponse,
   ProjectListResponse,
-  WebsiteHealthData,
 } from "../../types";
 
 // Official 36 Maharashtra Districts & Codes
@@ -141,10 +135,6 @@ export default function ScraperControlPage() {
   const [logs, setLogs] = useState<ScrapeLogItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [websiteHealth, setWebsiteHealth] = useState<WebsiteHealthData | null>(null);
-  const [websiteHealthError, setWebsiteHealthError] = useState<string | null>(null);
-  const [checkingWebsite, setCheckingWebsite] = useState(false);
-  const healthRequestInFlight = useRef(false);
 
   // MahaRERA Search Filter State (mirrors official portal)
   const [projectType, setProjectType] = useState<"Registered Projects" | "Revoked Projects">("Registered Projects");
@@ -262,24 +252,6 @@ export default function ScraperControlPage() {
     activeJob?.status === "STARTING" ||
     activeJob?.status === "CANCELLING" ||
     jobs.some((j) => ["RUNNING", "STARTING", "CANCELLING"].includes(j.status));
-
-  const loadWebsiteHealth = useCallback(async (immediate: boolean = false) => {
-    if (healthRequestInFlight.current) return;
-    healthRequestInFlight.current = true;
-    if (immediate) setCheckingWebsite(true);
-    try {
-      const data = immediate
-        ? await checkWebsiteStatusNow()
-        : await fetchWebsiteHealth(30);
-      setWebsiteHealth(data);
-      setWebsiteHealthError(null);
-    } catch (healthErr: any) {
-      setWebsiteHealthError(healthErr?.message || "Could not retrieve MahaRERA website health.");
-    } finally {
-      healthRequestInFlight.current = false;
-      if (immediate) setCheckingWebsite(false);
-    }
-  }, []);
 
   const [clearingHistory, setClearingHistory] = useState(false);
 
@@ -421,15 +393,6 @@ export default function ScraperControlPage() {
     setLiveScrapedProjects([]);
     setJobProjectsData(null);
   }, [activeJob?.job_id]);
-
-  useEffect(() => {
-    void loadWebsiteHealth();
-    const interval = setInterval(
-      () => void loadWebsiteHealth(),
-      isRunning ? 30000 : 60000
-    );
-    return () => clearInterval(interval);
-  }, [isRunning, loadWebsiteHealth]);
 
   // Periodic status poll when job is running
   useEffect(() => {
@@ -875,24 +838,6 @@ export default function ScraperControlPage() {
     newProjects,
     kpiScrapedOk > updatedRescrapped ? kpiScrapedOk - updatedRescrapped : kpiScrapedOk
   );
-  const websiteStatus = websiteHealth?.current?.status || "UNKNOWN";
-  const websiteStatusStyle =
-    websiteStatus === "WORKING"
-      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-      : websiteStatus === "BLOCKED"
-      ? "bg-orange-50 text-orange-700 border-orange-200"
-      : websiteStatus === "NOT_WORKING"
-      ? "bg-red-50 text-red-700 border-red-200"
-      : "bg-gray-50 text-gray-600 border-gray-200";
-  const websiteStatusDot =
-    websiteStatus === "WORKING"
-      ? "bg-emerald-500"
-      : websiteStatus === "BLOCKED"
-      ? "bg-orange-500"
-      : websiteStatus === "NOT_WORKING"
-      ? "bg-red-500"
-      : "bg-gray-400";
-  const healthNotifications = websiteHealth?.notifications.slice(0, 4) || [];
 
   const handleInspectByReraId = async (reraId: string) => {
     const cleanId = reraId.trim().toUpperCase();
@@ -1359,108 +1304,6 @@ export default function ScraperControlPage() {
         {/* RIGHT COLUMN: REAL-TIME TELEMETRY & RESULTS (7 Columns)  */}
         {/* ======================================================== */}
         <div className="scraper-panel-scroll lg:col-span-7 space-y-6 min-h-0 overflow-x-hidden lg:h-[calc(100vh-13rem)] lg:min-h-[360px] lg:overflow-y-auto overscroll-contain">
-          {/* Website Health & Availability Monitoring */}
-          <section className="bg-white rounded-xl border border-gray-200 p-5 shadow-xs">
-            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 mb-3 border-b border-gray-100">
-              <div>
-                <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
-                  <Globe2 size={16} className="text-blue-600" />
-                  Website Health & Availability Monitoring
-                </h2>
-                <p className="text-xs text-gray-500 mt-0.5">
-                  Live checks of the MahaRERA portal and required search page
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void loadWebsiteHealth(true)}
-                disabled={checkingWebsite}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition disabled:opacity-50"
-              >
-                <RefreshCw size={12} className={checkingWebsite ? "animate-spin" : ""} />
-                {checkingWebsite ? "Checking..." : "Check Website Status"}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full border text-xs font-bold ${websiteStatusStyle}`}>
-                <span className={`w-2 h-2 rounded-full ${websiteStatusDot} ${websiteStatus === "UNKNOWN" ? "animate-pulse" : ""}`} />
-                {websiteStatus === "UNKNOWN"
-                  ? "Checking"
-                  : websiteStatus === "WORKING"
-                  ? "Working"
-                  : websiteStatus === "BLOCKED"
-                  ? "Blocked"
-                  : "Not Working"}
-              </span>
-              <span className="text-[11px] text-gray-500">
-                Last checked: {formatIstTimestamp(websiteHealth?.current?.checked_at)}
-              </span>
-            </div>
-
-            {websiteHealth?.current?.status === "WORKING" ? (
-              <p className="mt-2 text-xs text-emerald-700">
-                {websiteHealth.current.reason || "MahaRERA and the required search page are accessible."}
-                <span className="block text-[11px] text-gray-500 mt-1">
-                  Latest successful check: {formatIstTimestamp(websiteHealth.last_working_at)}
-                </span>
-              </p>
-            ) : websiteHealth?.current ? (
-              <p className={`mt-2 text-xs ${websiteStatus === "BLOCKED" ? "text-orange-800" : "text-red-700"}`}>
-                {websiteHealth.current.reason || "No additional issue details were returned."}
-                {websiteHealth.current.http_status_code && (
-                  <span className="ml-1 font-mono">(HTTP {websiteHealth.current.http_status_code})</span>
-                )}
-              </p>
-            ) : (
-              <p className="mt-2 text-xs text-gray-500">
-                {websiteHealthError || "Waiting for the first live health check."}
-              </p>
-            )}
-            {websiteHealthError && websiteHealth?.current && (
-              <p className="mt-2 text-[11px] text-red-600">Refresh error: {websiteHealthError}</p>
-            )}
-
-            <div className="mt-4 pt-3 border-t border-gray-100">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-[11px] font-bold text-gray-600 uppercase tracking-wider flex items-center gap-1.5">
-                  {websiteStatus === "BLOCKED" ? (
-                    <ShieldAlert size={13} className="text-orange-600" />
-                  ) : (
-                    <Bell size={13} className="text-gray-500" />
-                  )}
-                  Website notifications
-                </h3>
-                {(websiteHealth?.unread_notifications || 0) > 0 && (
-                  <span className="text-[10px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-full px-2 py-0.5">
-                    {websiteHealth?.unread_notifications} unread
-                  </span>
-                )}
-              </div>
-              {healthNotifications.length ? (
-                <div className="space-y-2">
-                  {healthNotifications.map((notification) => (
-                    <div
-                      key={notification.id}
-                      className={`rounded-lg border p-2.5 ${notification.is_read ? "bg-gray-50 border-gray-200" : "bg-blue-50/60 border-blue-200"}`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <span className="text-xs font-semibold text-gray-800">{notification.title}</span>
-                        <span className={`text-[9px] uppercase font-bold tracking-wide ${notification.severity === "HIGH" ? "text-orange-700" : notification.severity === "CRITICAL" ? "text-red-700" : notification.severity === "RECOVERY" ? "text-emerald-700" : "text-gray-500"}`}>
-                          {notification.severity}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-gray-600 mt-0.5 break-words">{notification.message}</p>
-                      <p className="text-[10px] text-gray-400 mt-1">{formatIstTimestamp(notification.created_at)}</p>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-[11px] text-gray-400">No website incidents or recovery notifications recorded.</p>
-              )}
-            </div>
-          </section>
-
           {/* Section B1: Active Job Status & Summary KPIs */}
           <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-xs">
             <div className="sticky top-0 z-10 -mx-5 -mt-5 flex items-center justify-between gap-3 bg-white px-5 pt-5 pb-3 mb-4 border-b border-gray-100">

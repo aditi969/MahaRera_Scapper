@@ -59,7 +59,7 @@ Enterprise web interface for **RERA INSIGHT**, the Maharashtra Real Estate Data 
 | `/scraper` | Scraper Control | Trigger, preview, and monitor scrape jobs and logs |
 | `/captcha` | CAPTCHA Health | Monitor CAPTCHA solver performance and health |
 | `/data-quality` | Data Quality | Validation and completeness metrics |
-| `/system` | System Status | Backend and MahaRERA website health status |
+| `/system` | System Status | Backend and CAPTCHA health status |
 
 ## Project Structure
 

@@ -221,38 +221,6 @@ export interface ScrapeJobItem {
   updated_at: string;
 }
 
-export interface WebsiteHealthCheck {
-  id: number;
-  status: "WORKING" | "NOT_WORKING" | "BLOCKED" | string;
-  http_status_code?: number | null;
-  response_time_ms?: number | null;
-  target_url: string;
-  issue_type?: string | null;
-  reason?: string | null;
-  checked_at: string;
-}
-
-export interface WebsiteHealthNotification {
-  id: number;
-  event_key: string;
-  severity: string;
-  title: string;
-  message: string;
-  website_status: string;
-  is_read: boolean;
-  incident_active: boolean;
-  created_at: string;
-}
-
-export interface WebsiteHealthData {
-  current: WebsiteHealthCheck | null;
-  last_working_at: string | null;
-  history: WebsiteHealthCheck[];
-  notifications: WebsiteHealthNotification[];
-  unread_notifications: number;
-  new_alert: WebsiteHealthNotification | null;
-}
-
 export interface ScrapeLogItem {
   id: number;
   job_id: string;

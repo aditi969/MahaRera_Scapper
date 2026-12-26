@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Multi-State RERA Implementation Plan</title>
+<style>
+  @page { size: A4; margin: 16mm 15mm; }
+  body { font-family: "Segoe UI", Arial, sans-serif; color: #1f2937; line-height: 1.48; font-size: 10.5pt; }
+  h1 { color: #0f172a; border-bottom: 3px solid #2563eb; padding-bottom: 6px; font-size: 19pt; margin-bottom: 4px; }
+  .subtitle { color: #475569; font-size: 10pt; margin-bottom: 14px; }
+  h2 { color: #1e40af; margin-top: 16px; margin-bottom: 6px; font-size: 13pt; border-left: 4px solid #2563eb; padding-left: 8px; }
+  h3 { color: #0f172a; margin-top: 10px; margin-bottom: 4px; font-size: 11pt; }
+  p, li { margin: 3px 0; }
+  ul { padding-left: 18px; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0 12px; font-size: 9.5pt; }
+  th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: #eff6ff; color: #1e3a8a; font-weight: 600; }
+  pre { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; font-family: Consolas, monospace; font-size: 8.8pt; white-space: pre-wrap; }
+  .box { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; padding: 9px 11px; margin: 8px 0; }
+</style>
+</head>
+<body>
+  <h1>RERA INSIGHT — Multi-State Implementation Plan</h1>
+  <div class="subtitle">
+    Integrating <strong>Maharashtra (MahaRERA)</strong>, <strong>Karnataka (RERA Karnataka)</strong>, and <strong>Telangana (TS RERA)</strong> into one unified platform
+  </div>
+
+  <h2>1. How the 3 State Workflows Differ</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>State</th>
+        <th>Portal URLs</th>
+        <th>Scraping Tech</th>
+        <th>Key Workflow &amp; Data</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Maharashtra (MH)</strong><br><em>Completed</em></td>
+        <td><code>maharera.maharashtra.gov.in</code></td>
+        <td>Playwright + Tesseract OCR</td>
+        <td>District &amp; page-based search, CAPTCHA solving, incremental skip/upsert into <code>projects</code>.</td>
+      </tr>
+      <tr>
+        <td><strong>Karnataka (KA)</strong><br><em>RERA_karnataka.ipynb</em></td>
+        <td><code>rera.karnataka.gov.in/viewAllProjects</code><br><code>rera.karnataka.gov.in/projectDetails</code></td>
+        <td>Selenium + BeautifulSoup (No OCR)</td>
+        <td><code>scrape_karnataka_rera()</code> &rarr; <code>fetch_project_details()</code> &rarr; <code>parse_all_deep_project_details()</code> (section key-values, development details, entities, tables).</td>
+      </tr>
+      <tr>
+        <td><strong>Telangana (TS)</strong><br><em>Telangana_RERA-Updated_(1).ipynb</em></td>
+        <td><code>rerait.telangana.gov.in/SearchList/Search</code><br><code>PrintPreview/PrintPreview?q=...</code></td>
+        <td>Selenium (Driver Pool) + Tesseract OCR + BeautifulSoup</td>
+        <td><code>init_driver_pool()</code> &rarr; <code>process_image()</code> / <code>clean_captcha()</code> &rarr; <code>rera_data()</code> &rarr; <code>project_detail_page()</code> (building names, BHK saleable area, total sold, plots, promoter).</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>2. Simple Integration Strategy (Separate Per-State Storage)</h2>
+  <p>Because each state has a different portal, HTML structure, and column layout, we keep <strong>each state's scraper and project table isolated</strong>, while sharing job tracking, logs, and health checks.</p>
+
+  <h2>3. Database Changes (PostgreSQL)</h2>
+  <ul>
+    <li><strong>Maharashtra (existing, unchanged):</strong> <code>projects</code> &amp; <code>projects_raw</code></li>
+    <li><strong>Karnataka (new):</strong> <code>projects_ka</code> &mdash; exact columns from <code>RERA_karnataka.ipynb</code></li>
+    <li><strong>Telangana (new):</strong> <code>projects_ts</code> &mdash; exact columns from <code>Telangana_RERA-Updated_(1).ipynb</code></li>
+    <li><strong>Shared Operational Tables:</strong> Keep <code>scrape_jobs</code>, <code>scrape_logs</code>, <code>website_health_checks</code>, and <code>data_quality_checks</code> shared; add a <code>state</code> column (<code>'MH' | 'KA' | 'TS'</code>) to <code>scrape_jobs</code> and <code>website_health_checks</code>.</li>
+    <li><strong>CSV &amp; Excel Exports:</strong> Each state's export reads directly from its own table (<code>projects</code>, <code>projects_ka</code>, or <code>projects_ts</code>), preserving its exact column structure.</li>
+  </ul>
+
+  <h2>4. Backend Structure (<code>backend/app/</code>)</h2>
+  <pre>backend/app/scrapers/
+├── base.py          # BaseReraScraper interface: run_job(district, page_scope) -> normalized records
+├── factory.py       # get_scraper(state_code) -> returns MH, KA, or TS scraper
+├── maharashtra.py   # Existing MahaRERA scraper (Playwright + Tesseract)
+├── karnataka.py     # Ported from RERA_karnataka.ipynb (Selenium + BeautifulSoup)
+└── telangana.py     # Ported from Telangana_RERA-Updated_(1).ipynb (Selenium Pool + Tesseract + BS4)</pre>
+
+  <h3>API Route Updates</h3>
+  <ul>
+    <li><strong><code>GET /api/states</code>:</strong> Returns supported states (<code>MH</code>, <code>KA</code>, <code>TS</code>) and their district lists.</li>
+    <li><strong><code>POST /api/scraper/start</code>:</strong> Accepts <code>state</code> (default <code>"MH"</code>) and routes to <code>get_scraper(state)</code>.</li>
+    <li><strong><code>GET /api/projects</code>, <code>/api/analytics/*</code>, <code>/api/data-quality</code>:</strong> Accept optional <code>?state=MH|KA|TS</code> query parameter.</li>
+  </ul>
+
+  <h2>5. Frontend Structure (<code>frontend/app/</code>)</h2>
+  <ul>
+    <li><strong>Left Sidebar (3 State Sections):</strong> Replace the single <code>PLATFORM</code> list with 3 collapsible state sections:
+      <ul>
+        <li><strong>Maharashtra (MahaRERA):</strong> Overview, Project Explorer, Analytics, Interactive Map, Scraper Control, CAPTCHA Health, Data Quality</li>
+        <li><strong>Karnataka (RERA KA):</strong> Overview, Project Explorer, Analytics, Interactive Map, Scraper Control, Data Quality</li>
+        <li><strong>Telangana (TS RERA):</strong> Overview, Project Explorer, Analytics, Interactive Map, Scraper Control, CAPTCHA Health, Data Quality</li>
+      </ul>
+    </li>
+    <li><strong>Dynamic Routing (<code>/[state]/...</code>):</strong> Use Next.js dynamic routes (e.g., <code>/mh/scraper</code>, <code>/ka/projects</code>, <code>/ts/analytics</code>) so all 3 states share the same page components without duplicating code.</li>
+    <li><strong>Map &amp; Exports:</strong> Auto-center Leaflet/OpenStreetMap bounds per state, and trigger state-specific CSV/Excel downloads from <code>projects</code>, <code>projects_ka</code>, or <code>projects_ts</code>.</li>
+  </ul>
+
+  <h2>6. Step-by-Step Rollout</h2>
+  <div class="box">
+    <strong>Phase 1 (Foundation):</strong> Add <code>state</code> column to DB, create <code>base.py</code> &amp; <code>factory.py</code>, wrap MahaRERA as <code>maharashtra.py</code>, add <code>GET /api/states</code>.<br>
+    <strong>Phase 2 (Karnataka):</strong> Port <code>RERA_karnataka.ipynb</code> into <code>karnataka.py</code>, map fields to <code>Project</code> schema, test &amp; enable <code>KA</code> in UI.<br>
+    <strong>Phase 3 (Telangana):</strong> Port <code>Telangana_RERA-Updated_(1).ipynb</code> into <code>telangana.py</code>, map fields to <code>Project</code> schema, test &amp; enable <code>TS</code> in UI.<br>
+    <strong>Phase 4 (Verification):</strong> Verify map bounds, analytics, and data quality across all 3 states.
+  </div>
+</body>
+</html>

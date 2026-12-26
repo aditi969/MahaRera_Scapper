@@ -1,10 +1,10 @@
 import "./globals.css";
 import React from "react";
-import { Sidebar } from "../components/layout/Sidebar";
+import { Sidebar } from "@/shared/components/layout/Sidebar";
 
 export const metadata = {
-  title: "RERA INSIGHT - Maharashtra Real Estate Data Intelligence Platform",
-  description: "Enterprise data platform for exploring, validating, and monitoring MahaRERA registered projects.",
+  title: "RERA INSIGHT - Multi-State Real Estate Data Intelligence",
+  description: "Explore and monitor platform-specific RERA project records.",
 };
 
 export default function RootLayout({

@@ -9,11 +9,12 @@ import argparse
 import re
 from pathlib import Path
 
-# Add backend and project root to sys.path
+# Add backend, MahaRERA platform, and project root to sys.path
 SCRIPT_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = SCRIPT_DIR.parent if (SCRIPT_DIR / "app").exists() else SCRIPT_DIR
-BACKEND_DIR = SCRIPT_DIR if (SCRIPT_DIR / "app").exists() else SCRIPT_DIR / "backend"
-for p in (str(SCRIPT_DIR), str(PROJECT_ROOT), str(BACKEND_DIR)):
+PROJECT_ROOT = SCRIPT_DIR.parent if (SCRIPT_DIR / "maharera" / "app").exists() else SCRIPT_DIR
+BACKEND_DIR = SCRIPT_DIR if (SCRIPT_DIR / "maharera" / "app").exists() else SCRIPT_DIR / "backend"
+MAHARERA_DIR = BACKEND_DIR / "maharera"
+for p in (str(SCRIPT_DIR), str(PROJECT_ROOT), str(BACKEND_DIR), str(MAHARERA_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 

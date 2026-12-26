@@ -1,0 +1,1 @@
+"""Telangana RERA platform implementation."""

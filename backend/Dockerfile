@@ -3,7 +3,7 @@ FROM python:3.11-slim
 # ── Environment variables ─────────────────────────────────────────────────────
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONPATH="/app" \
+    PYTHONPATH="/app/maharera:/app" \
     DEBIAN_FRONTEND=noninteractive
 
 # ── System dependencies ──────────────────────────────────────────────────────

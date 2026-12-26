@@ -49,7 +49,7 @@ A high-performance, enterprise-grade data intelligence platform designed to syst
 |---|---|---|
 | **Frontend** | **Next.js 14 (App Router)**, **React 18**, **TypeScript**, **Tailwind CSS**, **Recharts**, **Leaflet** | Clean enterprise light SaaS theme, server/client hybrid rendering, robust typing, and dynamic spatial mapping. |
 | **Backend** | **Python 3.11+**, **FastAPI**, **Pydantic v2**, **SQLAlchemy 2.0**, **WebSockets**, **Uvicorn** | High-concurrency async endpoints, automated OpenAPI documentation, strict validation, and WebSocket broadcasting. |
-| **Database** | **PostgreSQL** (with **PL/pgSQL** triggers and `JSONB`) / **SQLite** (local developer zero-friction fallback) | Relational integrity with JSON document flexibility for variable apartment and building layouts. |
+| **Database** | **PostgreSQL** (with **PL/pgSQL** triggers and `JSONB`) | Relational integrity with JSON document flexibility for variable apartment and building layouts. |
 | **Scraper** | **Selenium 4**, **BeautifulSoup 4**, **PyMuPDF (fitz)**, **Pillow / OpenCV**, **Tesseract OCR** | Faithfully refactored from the verified `RERA_Scrapping_fixed_v3.ipynb` notebook pipeline. |
 
 ---
@@ -57,59 +57,69 @@ A high-performance, enterprise-grade data intelligence platform designed to syst
 ## 3. Repository Structure
 
 ```
-scarpping/
+MahaRera_Scapper/
 ├── ARCHITECTURE.md                  # Comprehensive architectural specification
-├── MASTER_PROMPT.md                 # System requirements and technical mandates
 ├── README.md                        # Documentation and quickstart guide
-├── alembic.ini                      # Database migration configuration
-├── rera_insight.db                  # Local database seeded with genuine Raigarh records
-├── database/
-│   ├── schema/
-│   │   ├── 01_tables.sql            # DDL for PostgreSQL tables and indexes
-│   │   └── 02_triggers_and_views.sql # PL/pgSQL triggers and analytical views
-│   ├── migrations/                  # Alembic migration revisions
-│   └── seeds/
-│       └── import_raigarh_initial.py # Ingestion pipeline for genuine scraped data
 ├── backend/
-│   ├── app/
-│   │   ├── main.py                  # FastAPI application entrypoint & CORS
-│   │   ├── core/config.py           # Environment and application settings
-│   │   ├── database/session.py      # SQLAlchemy session & database engine
-│   │   ├── models/models.py         # Declarative ORM models (Project, ScrapeJob, ScrapeLog)
-│   │   ├── schemas/schemas.py       # Pydantic schemas for requests and responses
-│   │   ├── repositories/            # Data access layer (project & scraper repositories)
-│   │   ├── services/                # Business logic, background worker, WebSockets
-│   │   └── api/routes/              # REST & WebSocket route handlers
-│   └── tests/
-│       └── test_api.py              # Automated pytest test suite (100% pass)
+│   ├── maharera/
+│   │   ├── app/                     # Existing MahaRERA FastAPI modules
+│   │   ├── database/                # MahaRERA migrations, schema, and seeds
+│   │   ├── scraper/                 # Existing MahaRERA Selenium implementation
+│   │   └── tests/                   # Existing MahaRERA tests
+│   ├── telangana/
+│   │   ├── database/migrations/     # Isolated ts_* PostgreSQL schema migration
+│   │   ├── models/                  # Telangana-specific SQLAlchemy models
+│   │   ├── routes/                  # /api/telangana endpoints
+│   │   ├── scraper/                 # Browser, CAPTCHA helper, and HTML extractors
+│   │   ├── schemas/ services/ tests/
+│   ├── shared/database/             # Common SQLAlchemy engine and session
+│   ├── alembic.ini                  # MahaRERA migration configuration
+│   └── Dockerfile
 ├── frontend/
-│   ├── app/
-│   │   ├── page.tsx                 # Overview Dashboard
-│   │   ├── projects/page.tsx        # Project Explorer table with filters
-│   │   ├── projects/[reraId]/page.tsx # Detailed Project Profile & Map
-│   │   ├── analytics/page.tsx       # Interactive Recharts analytics
-│   │   ├── map/page.tsx             # Interactive Maharashtra Leaflet map
-│   │   ├── scraper/page.tsx         # Scraper Control Center & Live Logs
-│   │   ├── data-quality/page.tsx    # Data Quality & Integrity Audits
-│   │   └── system/page.tsx          # System Status & Service Health
-│   ├── components/                  # Reusable UI, Layout, and Map components
-│   ├── lib/api.ts                   # Typed API client connecting to backend
-│   └── types/index.ts               # Shared TypeScript data models
-└── scraper/
-    ├── RERA_Scrapping_fixed_v3.ipynb # Original source notebook (preserved)
-    ├── run_standalone.py            # CLI entrypoint for headless scraping
-    └── core/                        # Modularized extraction engine
-        ├── config.py                # Scraper runtime parameters
-        ├── logger.py                # Thread-safe logging with WebSocket callbacks
-        ├── checkpoint.py            # Deduplication cache & checkpointing
-        ├── browser.py               # Headless Chrome manager with anti-detect flags
-        ├── navigation.py            # Direct URL pagination & dropdown handlers
-        ├── captcha.py               # Grayscale thresholding & OCR fallback
-        ├── certificate.py           # PyMuPDF digital stream & date parser
-        ├── extractor.py             # 53 standard fields & BHK modal extractor
-        ├── csv_writer.py            # Schema normalization & 32k character splitter
-        └── worker.py                # Multithreaded orchestration worker
+│   ├── app/                         # Next.js route entrypoints
+│   ├── maharera/                    # MahaRERA pages, API client, types, and map
+│   ├── telangana/                   # Telangana pages, API client, and types
+│   └── shared/                      # Shared layout and UI components
+└── docs/
 ```
+
+### Multi-platform status
+
+The shared FastAPI application mounts MahaRERA routes and a separate `/api/telangana`
+router. Telangana records use `ts_*` tables and have an independent Alembic history:
+
+```powershell
+Set-Location backend
+alembic -c telangana/alembic.ini upgrade head
+```
+
+The Telangana scraper follows the supplied `Telangana_RERA-Updated (1).ipynb` listing,
+detail-page, building/plot, and certificate extraction flow. Scrape results are stored
+in the isolated Telangana tables with progress and job logs. Scraper Control offers the
+official project-name, promoter, registration-number, district, taluka, village, date,
+project-type, and survey-number filters, plus worker and headless-browser settings.
+District and project-type choices are populated from the portal's supported values.
+CAPTCHA challenges appear in Scraper Control and must be entered by a human; CAPTCHA
+solving is never automated. The backend host must have Selenium-compatible Chrome
+available. Scraper Control also provides filtered saved-project previews and CSV/Excel exports
+using the supplied workbook's exact 62-column order. The same workbook-shaped record is
+stored as individual columns in `ts_projects`; operational fields live separately in
+`ts_project_metadata`. Nested values remain structured JSON in the database and are
+serialized as JSON in exported files. Values over the workbook's 30,000-character cell
+limit continue into the existing numbered columns instead of being truncated. If an
+unsplittable value exceeds Excel's cell limit, the XLSX includes it in a `Long Values`
+sheet while retaining the 62-column project sheet; CSV values are not truncated.
+PostgreSQL limits identifiers to 63 bytes, so two long physical column names are
+truncated by the database; CSV and Excel retain the exact workbook headers.
+Existing projects are mapped to this layout when exported.
+Scrapes continue in the backend if the
+Scraper Control tab is closed; reopening the page or choosing **Refresh jobs** reconnects
+to persisted status and any active CAPTCHA challenge. A backend restart marks an
+unfinished browser session as interrupted, while keeping already saved projects. Job
+details can be filtered to show skip reasons or page/project failures. The source workbook
+does not contain latitude/longitude columns, so the Telangana map is unavailable unless
+coordinate data is added by a supported source.
+Deleting a job removes only its history and job-project links, not saved projects.
 
 ---
 
@@ -221,7 +231,8 @@ The application includes an automated test suite verifying database initializati
 
 ```bash
 # Run backend pytest suite
-pytest backend/tests/test_api.py -v
+pytest backend/maharera/tests/test_api.py -v
+pytest backend/telangana/tests/test_extractor.py -v
 ```
 **Test Result**: 6/6 tests passing (100% test pass rate in < 1 second).
 

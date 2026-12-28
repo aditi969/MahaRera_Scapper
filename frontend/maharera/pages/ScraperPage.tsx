@@ -2111,9 +2111,9 @@ export default function ScraperControlPage() {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="max-h-[70vh] overflow-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-gray-50 text-gray-500 uppercase tracking-wider font-semibold border-b border-gray-200">
+            <thead className="sticky top-0 z-10 bg-gray-50 text-gray-500 uppercase tracking-wider font-semibold border-b border-gray-200">
               <tr>
                 <th className="py-3 px-4">Job Identifier</th>
                 <th className="py-3 px-4">District / Filter</th>

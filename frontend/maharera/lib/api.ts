@@ -249,6 +249,17 @@ export async function fetchDistrictScrapeTime(): Promise<DistrictScrapeTimeStat[
   return request<DistrictScrapeTimeStat[]>("/api/analytics/district-scrape-time");
 }
 
+export interface DistrictScrapeProgressStat {
+  district: string;
+  completed_pages: number;
+  total_pages: number | null;
+  projects_scraped: number;
+}
+
+export async function fetchDistrictScrapeProgress(): Promise<DistrictScrapeProgressStat[]> {
+  return request<DistrictScrapeProgressStat[]>("/api/analytics/district-scrape-progress");
+}
+
 export async function fetchDataQuality(): Promise<DataQualityMetrics> {
   return request<DataQualityMetrics>("/api/data-quality");
 }

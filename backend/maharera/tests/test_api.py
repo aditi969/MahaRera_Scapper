@@ -2,6 +2,8 @@
 import sys
 import os
 import time
+from datetime import datetime, timezone
+from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import func
@@ -9,6 +11,7 @@ from sqlalchemy import func
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app.database.session import SessionLocal, init_db
+from app.api.routes.analytics import get_district_scrape_progress
 from app.models.models import Project, ScrapeJob
 from app.repositories.scraper_repository import ScraperRepository
 from app.services.project_service import ProjectService
@@ -79,6 +82,161 @@ def test_analytics_endpoints(db_session):
 
     trend = service.get_registration_trend()
     assert isinstance(trend, list)
+
+
+def test_district_scrape_progress_uses_latest_live_total_and_unique_pages(monkeypatch):
+    jobs = [
+        SimpleNamespace(
+            job_id="pune-older",
+            district_name="Pune",
+            summary_json={
+                "successful_pages": [1, 2, 2],
+                "total_pages_target": 10,
+                "detected_total_pages": 129,
+            },
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            started_at=None,
+        ),
+        SimpleNamespace(
+            job_id="pune-newer",
+            district_name="Pune",
+            summary_json={
+                "successful_pages": [2, 3, 4],
+                "total_pages_target": 4,
+                "detected_total_pages": 130,
+            },
+            created_at=datetime(2026, 2, 1, tzinfo=timezone.utc),
+            started_at=None,
+        ),
+        SimpleNamespace(
+            job_id="nashik",
+            district_name="Nashik",
+            summary_json={
+                "successful_pages": [2, 3],
+                "detected_total_pages": 4,
+            },
+            created_at=datetime(2026, 3, 1, tzinfo=timezone.utc),
+            started_at=None,
+        ),
+        SimpleNamespace(
+            job_id="thane",
+            district_name="Thane",
+            summary_json={},
+            created_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
+            started_at=None,
+        ),
+        SimpleNamespace(
+            job_id="all",
+            district_name="All Districts",
+            summary_json={},
+            created_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
+            started_at=None,
+        ),
+    ]
+    page_logs = [
+        SimpleNamespace(
+            job_id="thane",
+            message="Detected pagination from div.pagination attributes: 6960 total records (696 pages).",
+            created_at=datetime(2026, 4, 2, tzinfo=timezone.utc),
+        ),
+        SimpleNamespace(
+            job_id="thane",
+            message="Extracted 10 project entries from page 1. Page 1 completed successfully.",
+            created_at=datetime(2026, 4, 2, tzinfo=timezone.utc),
+        ),
+    ]
+
+    class FakeQuery:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def filter(self, *_args):
+            return self
+
+        def all(self):
+            return self.rows
+
+    class FakeSession:
+        def query(self, *entities):
+            return FakeQuery(jobs if entities[0] is ScrapeJob else page_logs)
+
+    monkeypatch.setattr(
+        ProjectService,
+        "get_districts",
+        lambda _self: [
+            {"district": "Pune", "count": 42},
+            {"district": "Nashik", "count": 7},
+            {"district": "Kolhapur", "count": 11},
+            {"district": "Thane", "count": 15},
+        ],
+    )
+
+    stats = get_district_scrape_progress(FakeSession())
+
+    assert stats == [
+        {
+            "district": "Kolhapur",
+            "completed_pages": 0,
+            "total_pages": None,
+            "projects_scraped": 11,
+        },
+        {
+            "district": "Nashik",
+            "completed_pages": 2,
+            "total_pages": 4,
+            "projects_scraped": 7,
+        },
+        {
+            "district": "Pune",
+            "completed_pages": 4,
+            "total_pages": 130,
+            "projects_scraped": 42,
+        },
+        {
+            "district": "Thane",
+            "completed_pages": 1,
+            "total_pages": 696,
+            "projects_scraped": 15,
+        },
+    ]
+
+
+def test_district_scrape_progress_includes_new_job_without_project_records(monkeypatch):
+    job = SimpleNamespace(
+        job_id="new-district-job",
+        district_name="Nashik",
+        summary_json={
+            "successful_pages": [1, 2],
+            "detected_total_pages": 56,
+        },
+        created_at=datetime(2026, 5, 1, tzinfo=timezone.utc),
+        started_at=None,
+    )
+
+    class FakeQuery:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def filter(self, *_args):
+            return self
+
+        def all(self):
+            return self.rows
+
+    class FakeSession:
+        def query(self, *entities):
+            return FakeQuery([job] if entities[0] is ScrapeJob else [])
+
+    monkeypatch.setattr(ProjectService, "get_districts", lambda _self: [])
+
+    assert get_district_scrape_progress(FakeSession()) == [
+        {
+            "district": "Nashik",
+            "completed_pages": 2,
+            "total_pages": 56,
+            "projects_scraped": 0,
+        }
+    ]
 
 
 def test_status_and_overview_aggregates_match_database_records(db_session):

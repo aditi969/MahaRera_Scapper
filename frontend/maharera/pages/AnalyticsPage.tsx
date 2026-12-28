@@ -20,7 +20,9 @@ import {
   fetchStatusStats,
   fetchRegistrationTrend,
   fetchDistrictScrapeTime,
+  fetchDistrictScrapeProgress,
   DistrictScrapeTimeStat,
+  DistrictScrapeProgressStat,
 } from "@/maharera/lib/api";
 import { DistrictStat, StatusStat, TrendPoint } from "@/maharera/types";
 
@@ -44,6 +46,7 @@ export default function AnalyticsPage() {
   const [yearlyDistrictTrend, setYearlyDistrictTrend] = useState<TrendPoint[]>([]);
   const [yearlyStatusTrend, setYearlyStatusTrend] = useState<TrendPoint[]>([]);
   const [scrapeTimes, setScrapeTimes] = useState<DistrictScrapeTimeStat[]>([]);
+  const [scrapeProgress, setScrapeProgress] = useState<DistrictScrapeProgressStat[]>([]);
   const [selectedDistrict, setSelectedDistrict] = useState<string>("");
   const [selectedStatus, setSelectedStatus] = useState<string>("");
   const [selectedYear, setSelectedYear] = useState<string | null>(null);
@@ -52,16 +55,18 @@ export default function AnalyticsPage() {
     if (showLoading) setLoading(true);
     setError(null);
     try {
-      const [dist, st, yearlyAll, times] = await Promise.all([
+      const [dist, st, yearlyAll, times, progress] = await Promise.all([
         fetchDistricts(),
         fetchStatusStats(),
         fetchRegistrationTrend({ granularity: "year" }),
         fetchDistrictScrapeTime(),
+        fetchDistrictScrapeProgress(),
       ]);
       setDistricts(dist);
       setStatuses(st);
       setYearlyTotalTrend(yearlyAll);
       setScrapeTimes(times);
+      setScrapeProgress(progress);
     } catch (err: any) {
       setError(err?.message || "Failed to load analytics.");
     } finally {
@@ -298,6 +303,46 @@ export default function AnalyticsPage() {
       </div>
 
       {/* 3. District Scraping Duration Analytics */}
+      <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm">
+        <div className="mb-3">
+          <h2 className="text-base font-bold text-gray-900">District Scraping Progress</h2>
+          <p className="text-xs text-gray-500">
+            Completed page numbers are deduplicated; total pages use the latest portal detection, and project counts are unique stored records.
+          </p>
+        </div>
+        {loading ? (
+          <div className="py-8 text-center text-xs text-gray-400">Loading...</div>
+        ) : scrapeProgress.length === 0 ? (
+          <div className="py-8 text-center text-xs text-gray-400">No district scrape jobs recorded yet.</div>
+        ) : (
+          <div className="max-h-72 overflow-auto rounded-lg border border-gray-100">
+            <table className="w-full text-xs text-left">
+              <thead className="sticky top-0 bg-gray-50 text-gray-600 uppercase text-[11px]">
+                <tr>
+                  <th className="py-2.5 px-3">District</th>
+                  <th className="py-2.5 px-3 text-right">Pages Completed / Total</th>
+                  <th className="py-2.5 px-3 text-right">Projects Scraped</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {scrapeProgress.map((row) => (
+                  <tr key={row.district} className="hover:bg-gray-50/80">
+                    <td className="py-2.5 px-3 font-medium text-gray-900">{row.district}</td>
+                    <td className="py-2.5 px-3 text-right font-mono text-teal-700">
+                      {row.completed_pages.toLocaleString()} / {row.total_pages?.toLocaleString() ?? "Unknown"}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-semibold text-gray-700">
+                      {row.projects_scraped.toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* 4. District Scraping Duration Analytics */}
       <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
         <div className="mb-4">
           <h2 className="text-base font-bold text-gray-900 flex items-center gap-2">

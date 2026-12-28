@@ -770,6 +770,22 @@ class NavigationManager:
         total_pages: Optional[int] = None
 
         try:
+            # The page selector exposes the live final page and is more reliable than
+            # page-count metadata attributes, which may be zero-based.
+            selector_max_page = self._get_max_pagination_page(driver)
+            if selector_max_page is not None:
+                pag_spans = driver.find_elements(By.CSS_SELECTOR, "div.pagination span.pagesCount, span.pagesCount")
+                for sp in pag_spans:
+                    data_tot = sp.get_attribute("data-total")
+                    if data_tot and data_tot.isdigit() and int(data_tot) > 0:
+                        total_records = int(data_tot)
+                        break
+                total_pages = selector_max_page
+                self.logger.info(
+                    f"📊 Detected pagination from page selector: {total_pages} pages."
+                )
+                return total_records, total_pages
+
             # 1. Search for div.pagination attributes and text (MahaRERA native)
             pag_spans = driver.find_elements(By.CSS_SELECTOR, "div.pagination span.pagesCount, span.pagesCount")
             for sp in pag_spans:
